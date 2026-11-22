@@ -349,8 +349,8 @@ pub enum Command {
     Settled(Box<tasks::Task>, tasks::Ended, String),
     /// Toggle low-overhead whistle wake detector.
     SetWhistleWake(bool),
-    /// Internal barge-in trigger carrying buffered user audio pre-roll.
-    BargeIn(Box<Context>, Vec<i16>),
+    /// Internal barge-in trigger carrying buffered user audio pre-roll and live mic.
+    BargeIn(Box<Context>, Vec<i16>, Option<Mic>),
 }
 
 /// The Assistant1 D-Bus object: its state and history for the island, and a line to the loop.
@@ -382,14 +382,8 @@ impl AssistantService {
             .map_err(|_| fdo::Error::Failed("The assistant stopped. Try again.".into()))
     }
 
-    /// Allows Listen/Ask to preempt active Thinking/Acting turns cleanly; only blocks Listen while Transcribing.
-    fn free_for(&self, typed: bool) -> fdo::Result<()> {
-        let busy = matches!(self.state.phase, Phase::Transcribing) && !typed;
-        if busy {
-            return Err(fdo::Error::Failed(
-                "Isle is still transcribing your last request".into(),
-            ));
-        }
+    /// Allows Listen/Ask to preempt any active turn phase cleanly.
+    fn free_for(&self, _typed: bool) -> fdo::Result<()> {
         Ok(())
     }
 }
@@ -1219,7 +1213,7 @@ pub async fn run(iface: InterfaceRef<AssistantService>, data: Sources, mut comma
         let barge = async {
             if barge_armed {
                 let aec = mic::output_is_private() || mic::aec_source().is_some();
-                bargein::watch(aec).await
+                bargein::watch(aec, true).await
             } else {
                 std::future::pending().await
             }
@@ -1232,7 +1226,11 @@ pub async fn run(iface: InterfaceRef<AssistantService>, data: Sources, mut comma
                     None => return,
                 },
                 Some(interrupt) = barge => {
-                    next = Some(Command::BargeIn(Box::new(session.context.clone()), interrupt.preroll));
+                    next = Some(Command::BargeIn(
+                        Box::new(session.context.clone()),
+                        interrupt.preroll,
+                        Some(interrupt.mic),
+                    ));
                     continue;
                 }
                 // Its time (see `chat_check_at`), or waking from suspend.
@@ -1305,12 +1303,13 @@ pub async fn run(iface: InterfaceRef<AssistantService>, data: Sources, mut comma
                     &mut commands,
                     &mut later,
                     Vec::new(),
+                    None,
                 )
                 .await;
                 look_after_tasks(&iface, &mut following).await;
                 interrupted
             }
-            Command::BargeIn(context, preroll) => {
+            Command::BargeIn(context, preroll, existing_mic) => {
                 let _ = wake_paused_tx.send(true);
                 tokio::task::yield_now().await;
                 speak::set_voice_mode(&context.voice_mode);
@@ -1333,6 +1332,7 @@ pub async fn run(iface: InterfaceRef<AssistantService>, data: Sources, mut comma
                     &mut commands,
                     &mut later,
                     preroll,
+                    existing_mic,
                 )
                 .await;
                 look_after_tasks(&iface, &mut following).await;
@@ -1360,6 +1360,7 @@ pub async fn run(iface: InterfaceRef<AssistantService>, data: Sources, mut comma
                     &mut commands,
                     &mut later,
                     Vec::new(),
+                    None,
                 )
                 .await;
                 // A command it ran and stopped following (Cancel, or out of time) is followed on.
@@ -1497,6 +1498,7 @@ pub async fn run(iface: InterfaceRef<AssistantService>, data: Sources, mut comma
 
 /// One request and its answer. Returns a command that interrupted it (End, or a typed request), and
 /// keeps in `later` those that wait for it (see `hold`).
+#[allow(clippy::too_many_arguments)]
 async fn turn(
     iface: &InterfaceRef<AssistantService>,
     data: &Sources,
@@ -1506,6 +1508,7 @@ async fn turn(
     commands: &mut Commands,
     later: &mut VecDeque<Command>,
     preroll: Vec<i16>,
+    existing_mic: Option<Mic>,
 ) -> Option<Command> {
     let spoken = typed.is_none();
     let text = match typed {
@@ -1541,7 +1544,7 @@ async fn turn(
             // hold up listening); a failure shows once it is needed.
             let recorded = {
                 let starting = start_brain(iface, session);
-                let recording = record(iface, commands, later, preroll);
+                let recording = record(iface, commands, later, preroll, existing_mic);
                 tokio::pin!(starting, recording);
                 let mut started = false;
                 let recorded = loop {
@@ -1644,6 +1647,11 @@ async fn turn(
         cards: &cards,
     };
     let mut retried = false;
+    let barge_ctx = if session.open && session.context.barge_in {
+        Some(session.context.clone())
+    } else {
+        None
+    };
     let result = loop {
         let brain = session.brain.as_mut().expect("started above");
         let asked = tokio::time::timeout(RUN_TIMEOUT, agent::think(brain, &prompt, &out, &desk));
@@ -1658,6 +1666,7 @@ async fn turn(
             iface,
             &mut session.open,
             session.context.narrate_steps,
+            barge_ctx.as_ref(),
         )
         .await;
         session.conversation = session.brain.as_ref().and_then(Brain::conversation);
@@ -1899,13 +1908,17 @@ async fn record(
     commands: &mut Commands,
     later: &mut VecDeque<Command>,
     preroll: Vec<i16>,
+    existing_mic: Option<Mic>,
 ) -> Result<Recorded, Command> {
-    let mut mic = match Mic::start() {
-        Ok(mic) => mic,
-        Err(err) => {
-            warn!("could not record: {err}");
-            return Ok(Recorded::NoMic);
-        }
+    let mut mic = match existing_mic {
+        Some(mic) => mic,
+        None => match Mic::start() {
+            Ok(mic) => mic,
+            Err(err) => {
+                warn!("could not record: {err}");
+                return Ok(Recorded::NoMic);
+            }
+        },
     };
     let mut endpointer = Endpointer::new();
     let mut audio = Vec::with_capacity(mic::RATE as usize * 8);
@@ -1995,13 +2008,43 @@ async fn drive<T>(
     iface: &InterfaceRef<AssistantService>,
     open: &mut bool,
     narrate: bool,
+    barge_ctx: Option<&Context>,
 ) -> Result<T, Command> {
     tokio::pin!(future);
     // The batch the extension is running, and where its results go.
     let mut waiting: Option<(u64, oneshot::Sender<Vec<Value>>)> = None;
+    let mut barge_watch: Option<
+        std::pin::Pin<Box<dyn Future<Output = Option<bargein::Interruption>> + Send>>,
+    > = if *open && barge_ctx.is_some() {
+        Some(Box::pin(async {
+            let aec = mic::output_is_private() || mic::aec_source().is_some();
+            bargein::watch(aec, false).await
+        }))
+    } else {
+        None
+    };
     loop {
         tokio::select! {
             output = &mut future => return Ok(output),
+            interrupt_opt = async {
+                match barge_watch.as_mut() {
+                    Some(fut) => fut.await,
+                    None => std::future::pending().await,
+                }
+            }, if *open && barge_watch.is_some() => {
+                barge_watch = None;
+                if let Some(interrupt) = interrupt_opt {
+                    speak::stop();
+                    publish(iface, |s| s.card = Value::Null).await;
+                    if let Some(ctx) = barge_ctx {
+                        return Err(Command::BargeIn(
+                            Box::new(ctx.clone()),
+                            interrupt.preroll,
+                            Some(interrupt.mic),
+                        ));
+                    }
+                }
+            }
             Some(step) = steps.recv() => {
                 if narrate {
                     speak::narrate(&step);
@@ -2055,7 +2098,10 @@ async fn drive<T>(
                         .await;
                     }
                 }
-                Some(Command::End) => *open = false,
+                Some(Command::End) => {
+                    *open = false;
+                    barge_watch = None;
+                }
                 Some(Command::Cancel) | None => return Err(Command::End),
                 Some(listen @ Command::Listen(..)) => {
                     speak::stop();
@@ -2675,14 +2721,14 @@ mod tests {
         assert!(service.free_for(false).is_ok());
         assert!(service.free_for(true).is_ok());
         service.state.phase = Phase::Transcribing;
-        assert!(service.free_for(false).is_err());
+        assert!(service.free_for(false).is_ok());
         assert!(service.free_for(true).is_ok());
     }
 
     #[test]
     fn barge_in_held_as_ignored_during_turn() {
         let mut later = VecDeque::new();
-        hold(Command::BargeIn(Box::default(), vec![1, 2, 3]), &mut later);
+        hold(Command::BargeIn(Box::default(), vec![1, 2, 3], None), &mut later);
         assert!(later.is_empty());
     }
 }

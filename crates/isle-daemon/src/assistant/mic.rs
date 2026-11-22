@@ -22,10 +22,7 @@ pub struct Mic {
 }
 
 impl Mic {
-    /// Starts recording with an optional device; the recorder is killed when this is dropped.
-    pub fn start_with(device: Option<&str>) -> std::io::Result<Self> {
-        // Normal `parec` startup click removal; barge-in compensates with its 600ms pre-roll.
-        let warmup_chunks = 3u8;
+    fn start_raw(device: Option<&str>, warmup_chunks: u8) -> std::io::Result<Self> {
         let mut cmd = Command::new("parec");
         cmd.args([
             "--raw",
@@ -80,6 +77,17 @@ impl Mic {
         })
     }
 
+    /// Starts recording with an optional device; the recorder is killed when this is dropped.
+    pub fn start_with(device: Option<&str>) -> std::io::Result<Self> {
+        // Normal `parec` startup click removal; barge-in compensates with its pre-roll.
+        Self::start_raw(device, 3)
+    }
+
+    /// Starts capturing a speaker `.monitor` stream with zero warmup drop.
+    pub fn start_monitor(device: &str) -> std::io::Result<Self> {
+        Self::start_raw(Some(device), 0)
+    }
+
     /// Starts recording; the recorder is killed when this is dropped.
     pub fn start() -> std::io::Result<Self> {
         Self::start_with(None)
@@ -110,6 +118,31 @@ pub fn aec_source() -> Option<String> {
         .ok()?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     parse_aec_name(&stdout)
+}
+
+/// Formats `<default_sink>.monitor` for monitor capture when non-empty.
+fn format_sink_monitor(default_sink: &str) -> Option<String> {
+    let trimmed = default_sink.trim();
+    if trimmed.is_empty() {
+        None
+    } else if trimmed.ends_with(".monitor") {
+        Some(trimmed.to_string())
+    } else {
+        Some(format!("{trimmed}.monitor"))
+    }
+}
+
+/// Queries the active default sink's monitor source name via `pactl get-default-sink`.
+pub fn default_sink_monitor() -> Option<String> {
+    let out = std::process::Command::new("pactl")
+        .args(["get-default-sink"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let sink = String::from_utf8_lossy(&out.stdout);
+    format_sink_monitor(&sink)
 }
 
 /// Queries active AEC sink via `pactl list short sinks`.
@@ -219,5 +252,18 @@ mod tests {
         // Built-in sink name but active port is headphones
         let sinks_headphones = "Sink #0\n\tName: alsa_output.pci\n\tActive Port: analog-output-headphones\n";
         assert!(sink_looks_private("alsa_output.pci", sinks_headphones));
+    }
+
+    #[test]
+    fn test_format_sink_monitor() {
+        assert_eq!(
+            format_sink_monitor("alsa_output.pci-0000_03_00.6.HiFi__Speaker__sink\n"),
+            Some("alsa_output.pci-0000_03_00.6.HiFi__Speaker__sink.monitor".to_string())
+        );
+        assert_eq!(
+            format_sink_monitor("alsa_output.foo.monitor"),
+            Some("alsa_output.foo.monitor".to_string())
+        );
+        assert_eq!(format_sink_monitor("   \n"), None);
     }
 }

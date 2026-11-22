@@ -195,7 +195,7 @@ export function createDefaults() {
             language: 'auto',
             keepChat: 'day',
             ttsEnabled: true,
-            bargeInVoice: false,
+            bargeInVoice: true,
             narrateSteps: true,
         },
         usage: {
