@@ -114,6 +114,9 @@ const TOOLS: &[&str] = &[
     "top_processes",
     "chrome_profiles",
     "check",
+    "web_search",
+    "weather",
+    "read_url",
 ];
 
 /// One of `TOOLS`.
@@ -164,6 +167,31 @@ fn describe(call: &Value) -> String {
         Some("top_processes") => "Checking what’s using the computer…".into(),
         Some("check") => check_words(call["command"].as_str().unwrap_or_default()).into(),
         Some("chrome_profiles") => "Looking at Chrome’s profiles…".into(),
+        Some("web_search") => {
+            let q = call["query"].as_str().unwrap_or_default().trim();
+            if q.is_empty() {
+                "Searching the web…".into()
+            } else {
+                format!("Searching the web for “{q}”…")
+            }
+        }
+        Some("weather") => {
+            let place = call["place"].as_str().or_else(|| call["query"].as_str()).unwrap_or_default().trim();
+            if place.is_empty() {
+                "Checking the weather…".into()
+            } else {
+                format!("Checking the weather in {place}…")
+            }
+        }
+        Some("read_url") => {
+            let url = call["url"].as_str().unwrap_or_default();
+            let host = url.trim_start_matches("https://").trim_start_matches("http://").split('/').next().unwrap_or("");
+            if host.is_empty() {
+                "Reading the page…".into()
+            } else {
+                format!("Reading {host}…")
+            }
+        }
         _ => "Working…".into(),
     }
 }
@@ -249,6 +277,9 @@ fn run_now(call: &Value, home: &Path) -> String {
         Some("find_apps") => apps::find_apps(&strings(&call["terms"]), home),
         Some("top_processes") => apps::top_processes(),
         Some("chrome_profiles") => files::chrome_profiles(home),
+        Some("web_search") => super::web::search(call["query"].as_str().unwrap_or_default()),
+        Some("weather") => super::web::weather(call["place"].as_str().or_else(|| call["query"].as_str()).unwrap_or_default()),
+        Some("read_url") => super::web::read_url(call["url"].as_str().unwrap_or_default()),
         _ => String::new(),
     }
 }
@@ -343,6 +374,7 @@ pub async fn think(
         // Once per request: an answer that says it cannot look, having never looked, is told it can.
         if calls.is_empty() && used.is_empty() && !nudged && excuse(&answer.say) {
             nudged = true;
+            super::speak::retract_stream();
             answer = ask_in_time(brain, NUDGE, out).await?;
             continue;
         }
@@ -360,6 +392,7 @@ pub async fn think(
         // What it says while it works ("Opening Files first…") shows as a step, no longer as words being
         // written: those would hide each step after it until the next answer starts.
         out.draft.send(String::new()).ok();
+        super::speak::retract_stream();
         if !answer.say.trim().is_empty() {
             activity.send(answer.say.trim().to_owned()).ok();
         }
@@ -669,6 +702,18 @@ mod tests {
         );
         assert_eq!(check("uname -a"), "Checking this computer…");
         assert!(is_tool(&find) && !is_tool(&json!({"type": "open_url"})));
+
+        assert!(is_tool(&json!({"type": "web_search"})));
+        assert!(is_tool(&json!({"type": "weather"})));
+        assert!(is_tool(&json!({"type": "read_url"})));
+
+        assert_eq!(describe(&json!({"type": "web_search", "query": "rust lang"})), "Searching the web for “rust lang”…");
+        assert_eq!(describe(&json!({"type": "web_search"})), "Searching the web…");
+        assert_eq!(describe(&json!({"type": "weather", "place": "Tokyo"})), "Checking the weather in Tokyo…");
+        assert_eq!(describe(&json!({"type": "weather", "query": "Paris"})), "Checking the weather in Paris…");
+        assert_eq!(describe(&json!({"type": "weather"})), "Checking the weather…");
+        assert_eq!(describe(&json!({"type": "read_url", "url": "https://example.com/foo/bar"})), "Reading example.com…");
+        assert_eq!(describe(&json!({"type": "read_url"})), "Reading the page…");
     }
 
     /// The steps, drafts and cards of a test, all to one channel nobody reads.

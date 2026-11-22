@@ -9,6 +9,7 @@ mod agent;
 mod agy;
 mod answer;
 mod apps;
+mod bargein;
 mod brain;
 mod butler;
 mod chat;
@@ -29,6 +30,7 @@ mod sign_in;
 mod system;
 mod tasks;
 mod wake;
+mod web;
 mod whisper;
 pub mod speak;
 
@@ -181,6 +183,10 @@ pub struct Context {
     voice_mode: String,
     #[serde(default = "default_speech_speed")]
     speech_speed: f32,
+    #[serde(default)]
+    barge_in: bool,
+    #[serde(default = "default_true")]
+    narrate_steps: bool,
     whisper_model: String,
     language: String,
     /// How long a quiet conversation is kept ("day", "idle-30m", "idle-2h"; see chat.rs).
@@ -198,6 +204,10 @@ pub struct Context {
 
 fn default_speech_speed() -> f32 {
     1.0
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// An open window as the extension sends it.
@@ -339,6 +349,8 @@ pub enum Command {
     Settled(Box<tasks::Task>, tasks::Ended, String),
     /// Toggle low-overhead whistle wake detector.
     SetWhistleWake(bool),
+    /// Internal barge-in trigger carrying buffered user audio pre-roll.
+    BargeIn(Box<Context>, Vec<i16>),
 }
 
 /// The Assistant1 D-Bus object: its state and history for the island, and a line to the loop.
@@ -370,17 +382,12 @@ impl AssistantService {
             .map_err(|_| fdo::Error::Failed("The assistant stopped. Try again.".into()))
     }
 
-    /// A new request while one is answered would wait unseen behind it (see `hold`): refused, so the island
-    /// says so. A typed one may replace what is still being turned into text.
+    /// Allows Listen/Ask to preempt active Thinking/Acting turns cleanly; only blocks Listen while Transcribing.
     fn free_for(&self, typed: bool) -> fdo::Result<()> {
-        let busy = match self.state.phase {
-            Phase::Thinking | Phase::Acting => true,
-            Phase::Transcribing => !typed,
-            _ => false,
-        };
+        let busy = matches!(self.state.phase, Phase::Transcribing) && !typed;
         if busy {
             return Err(fdo::Error::Failed(
-                "Isle is still answering the last request".into(),
+                "Isle is still transcribing your last request".into(),
             ));
         }
         Ok(())
@@ -405,6 +412,7 @@ impl AssistantService {
         #[zbus(header)] header: Header<'_>,
     ) -> fdo::Result<()> {
         crate::caller::shell_only(connection, &header).await?;
+        speak::stop();
         self.free_for(false)?;
         self.send(Command::Listen(Box::new(context(context_json)?)))
     }
@@ -429,6 +437,7 @@ impl AssistantService {
         #[zbus(header)] header: Header<'_>,
     ) -> fdo::Result<()> {
         crate::caller::shell_only(connection, &header).await?;
+        speak::stop();
         self.free_for(true)?;
         self.send(Command::Ask(
             text.to_owned(),
@@ -802,8 +811,9 @@ impl Session {
              - Do what is asked with actions instead of describing it; several actions at once when asked.\n\
              - Answer questions directly and correctly: facts, exact maths, advice, explanations, translations.\n\
              - For anything current or that you are not sure of (news, prices, specs, releases, schedules, \
-             weather, how-tos), search the web, more than once if needed, and give the concrete answer, not a \
-             link; for research, compare the options and say which you would pick and why.\n\
+             weather, how-tos), use web_search, weather or read_url (never open_url) to look it up, more than \
+             once if needed, and give the concrete answer, not a link; for research, compare the options and say \
+             which you would pick and why.\n\
              - Asked about this computer's state now (which power mode, how much battery or its health, whether \
              Wi-Fi, Bluetooth or sound work, the disk, the temperature, what is running, what is installed): find \
              out with check first, then answer from what it said. Never answer that you can't see or check it from \
@@ -884,6 +894,11 @@ impl Session {
              - top_processes: the apps using the most CPU and memory right now; use it when the computer is \
              slow or hot, then offer to close the heavy ones\n\
              - chrome_profiles: Chrome's profiles, with each one's folder, name and account\n\
+             - web_search {{query}}: look anything current up on the web and read results yourself; never open \
+             a browser tab (open_url) to answer a question\n\
+             - weather {{place}}: current weather and today's range for a named place (use the user's city \
+             from context if omitted); never use open_url for weather\n\
+             - read_url {{url}}: read a public web page (such as one found by web_search)\n\
              Search again with other terms or places when nothing fits; once found, act on it (reveal_file, \
              open_file, open_folder, chrome_profile) and say where it is. Never tell them to search themselves.\n\
              - check {{command}}: a command that only looks, run at once with its output returned to you; give \
@@ -929,8 +944,9 @@ impl Session {
              terus taruh di kiri\", \"find my CV and open it\", \"open Spotify, then play jazz\"): send the first \
              actions with done false; Isle runs them and tells you what each did, then you take the next step. \
              Send done true (or leave it out) with the answer that finishes the request; its actions run then. \
-             Independent actions go together in one answer. The user may close the island meanwhile: carry on \
-             until the request is done.\n\
+             Independent actions go together in one answer. While you work across steps, your interim say is \
+             spoken aloud: keep it to one short spoken sentence like \"Looking that up.\" The user may close the \
+             island meanwhile: carry on until the request is done.\n\
              Set listen to true only when your answer asks the user a question; Isle then listens for the reply.\n\
              Never claim to have done something no action does. You have no shell or file tools of your own and \
              your own sandbox is read-only: that is on purpose, not a limit. Isle runs commands for you through \
@@ -1195,6 +1211,19 @@ pub async fn run(iface: InterfaceRef<AssistantService>, data: Sources, mut comma
             }
         };
         let check_at = chat_check_at(&talk.chat, keep);
+        let phase = iface.get().await.state.phase;
+        let barge_armed = session.open
+            && session.context.barge_in
+            && matches!(phase, Phase::Reply)
+            && speak::is_audible();
+        let barge = async {
+            if barge_armed {
+                let aec = mic::output_is_private() || mic::aec_source().is_some();
+                bargein::watch(aec).await
+            } else {
+                std::future::pending().await
+            }
+        };
         let command = match next.take().or_else(|| later.pop_front()) {
             Some(command) => command,
             None => tokio::select! {
@@ -1202,6 +1231,10 @@ pub async fn run(iface: InterfaceRef<AssistantService>, data: Sources, mut comma
                     Some(command) => command,
                     None => return,
                 },
+                Some(interrupt) = barge => {
+                    next = Some(Command::BargeIn(Box::new(session.context.clone()), interrupt.preroll));
+                    continue;
+                }
                 // Its time (see `chat_check_at`), or waking from suspend.
                 _ = crate::clock::wait_until(check_at, &never) => {
                     if talk.end_if_over(&mut session, keep) {
@@ -1254,6 +1287,7 @@ pub async fn run(iface: InterfaceRef<AssistantService>, data: Sources, mut comma
                 tokio::task::yield_now().await;
                 speak::set_voice_mode(&context.voice_mode);
                 speak::set_speech_speed(context.speech_speed);
+                speak::set_narration(context.narrate_steps);
                 speak::begin_turn();
                 keep = Keep::parse(&context.keep_chat);
                 if talk.end_if_over(&mut session, keep) {
@@ -1270,6 +1304,35 @@ pub async fn run(iface: InterfaceRef<AssistantService>, data: Sources, mut comma
                     None,
                     &mut commands,
                     &mut later,
+                    Vec::new(),
+                )
+                .await;
+                look_after_tasks(&iface, &mut following).await;
+                interrupted
+            }
+            Command::BargeIn(context, preroll) => {
+                let _ = wake_paused_tx.send(true);
+                tokio::task::yield_now().await;
+                speak::set_voice_mode(&context.voice_mode);
+                speak::set_speech_speed(context.speech_speed);
+                speak::set_narration(context.narrate_steps);
+                speak::begin_turn();
+                keep = Keep::parse(&context.keep_chat);
+                if talk.end_if_over(&mut session, keep) {
+                    show_history(&iface, &talk.chat).await;
+                }
+                session.resume(today());
+                session.adopt(*context);
+                session.open = true;
+                let interrupted = turn(
+                    &iface,
+                    &data,
+                    &mut session,
+                    &mut talk,
+                    None,
+                    &mut commands,
+                    &mut later,
+                    preroll,
                 )
                 .await;
                 look_after_tasks(&iface, &mut following).await;
@@ -1279,6 +1342,7 @@ pub async fn run(iface: InterfaceRef<AssistantService>, data: Sources, mut comma
                 let _ = wake_paused_tx.send(true);
                 speak::set_voice_mode(&context.voice_mode);
                 speak::set_speech_speed(context.speech_speed);
+                speak::set_narration(context.narrate_steps);
                 speak::begin_turn();
                 keep = Keep::parse(&context.keep_chat);
                 if talk.end_if_over(&mut session, keep) {
@@ -1295,6 +1359,7 @@ pub async fn run(iface: InterfaceRef<AssistantService>, data: Sources, mut comma
                     Some(text),
                     &mut commands,
                     &mut later,
+                    Vec::new(),
                 )
                 .await;
                 // A command it ran and stopped following (Cancel, or out of time) is followed on.
@@ -1440,6 +1505,7 @@ async fn turn(
     typed: Option<String>,
     commands: &mut Commands,
     later: &mut VecDeque<Command>,
+    preroll: Vec<i16>,
 ) -> Option<Command> {
     let spoken = typed.is_none();
     let text = match typed {
@@ -1475,7 +1541,7 @@ async fn turn(
             // hold up listening); a failure shows once it is needed.
             let recorded = {
                 let starting = start_brain(iface, session);
-                let recording = record(iface, commands, later);
+                let recording = record(iface, commands, later, preroll);
                 tokio::pin!(starting, recording);
                 let mut started = false;
                 let recorded = loop {
@@ -1591,6 +1657,7 @@ async fn turn(
             &mut acts,
             iface,
             &mut session.open,
+            session.context.narrate_steps,
         )
         .await;
         session.conversation = session.brain.as_ref().and_then(Brain::conversation);
@@ -1651,9 +1718,7 @@ async fn turn(
             if session.drop_unrunnable(&mut answer.actions) {
                 answer.say = NEEDS_RELOGIN.into();
             }
-            if !answer.say.trim().is_empty() {
-                speak::finish(&answer.say);
-            }
+            speak::finish(&answer.say);
             publish(iface, |state| {
                 state.phase = Phase::Reply;
                 state.activity.clear();
@@ -1689,6 +1754,7 @@ async fn turn(
         }
         // Stopped mid-turn, the AI would answer into the next one: a fresh one is started next time.
         Err(command) => {
+            speak::stop();
             session.brain = None;
             Some(command)
         }
@@ -1832,6 +1898,7 @@ async fn record(
     iface: &InterfaceRef<AssistantService>,
     commands: &mut Commands,
     later: &mut VecDeque<Command>,
+    preroll: Vec<i16>,
 ) -> Result<Recorded, Command> {
     let mut mic = match Mic::start() {
         Ok(mic) => mic,
@@ -1846,6 +1913,15 @@ async fn record(
     let silence = tokio::time::sleep(NO_AUDIO_TIMEOUT);
     tokio::pin!(silence);
     let mut loudest = 0f32;
+    let chunk_samples = (mic::RATE as usize * isle_core::voice::CHUNK_MS as usize) / 1000;
+    if !preroll.is_empty() {
+        audio.extend_from_slice(&preroll);
+        for slice in preroll.chunks(chunk_samples.max(1)) {
+            let level = rms(slice);
+            loudest = loudest.max(level);
+            let _ = endpointer.push(level);
+        }
+    }
     // Said once a recording, not twenty times a second.
     let mut level_failed = false;
     loop {
@@ -1918,6 +1994,7 @@ async fn drive<T>(
     acts: &mut mpsc::UnboundedReceiver<agent::Act>,
     iface: &InterfaceRef<AssistantService>,
     open: &mut bool,
+    narrate: bool,
 ) -> Result<T, Command> {
     tokio::pin!(future);
     // The batch the extension is running, and where its results go.
@@ -1926,6 +2003,9 @@ async fn drive<T>(
         tokio::select! {
             output = &mut future => return Ok(output),
             Some(step) = steps.recv() => {
+                if narrate {
+                    speak::narrate(&step);
+                }
                 publish(iface, |state| state.activity = step).await;
             }
             Some(card) = cards.recv() => {
@@ -1977,6 +2057,16 @@ async fn drive<T>(
                 }
                 Some(Command::End) => *open = false,
                 Some(Command::Cancel) | None => return Err(Command::End),
+                Some(listen @ Command::Listen(..)) => {
+                    speak::stop();
+                    publish(iface, |s| s.card = Value::Null).await;
+                    return Err(listen);
+                }
+                Some(ask @ Command::Ask(..)) => {
+                    speak::stop();
+                    publish(iface, |s| s.card = Value::Null).await;
+                    return Err(ask);
+                }
                 Some(command) => hold(command, later),
             },
         }
@@ -2000,8 +2090,15 @@ async fn until_cancelled<T>(
             command = commands.recv() => match command {
                 Some(Command::End) => *open = false,
                 Some(Command::Cancel) | None => return Err(Command::End),
-                // Typed while what was said is turned into text: the typed request goes first.
-                Some(ask @ Command::Ask(..)) => return Err(ask),
+                // Interrupted while transcribing: preempt immediately.
+                Some(listen @ Command::Listen(..)) => {
+                    speak::stop();
+                    return Err(listen);
+                }
+                Some(ask @ Command::Ask(..)) => {
+                    speak::stop();
+                    return Err(ask);
+                }
                 Some(command) => hold(command, later),
             },
         }
@@ -2059,6 +2156,7 @@ async fn fail(
     iface: &InterfaceRef<AssistantService>,
     failure: impl Into<Failure>,
 ) -> Option<Command> {
+    speak::stop();
     let failure = failure.into();
     let heard_nothing = failure == Failure::from(NOTHING_HEARD);
     publish(iface, |state| {
@@ -2565,5 +2663,26 @@ mod tests {
             later.make_contiguous(),
             [Command::NewChat, Command::UndoNewChat, Command::ClearChat]
         ));
+    }
+
+    #[test]
+    fn free_for_allows_interrupt_while_thinking_or_acting() {
+        let (mut service, _rx) = AssistantService::new();
+        service.state.phase = Phase::Thinking;
+        assert!(service.free_for(false).is_ok());
+        assert!(service.free_for(true).is_ok());
+        service.state.phase = Phase::Acting;
+        assert!(service.free_for(false).is_ok());
+        assert!(service.free_for(true).is_ok());
+        service.state.phase = Phase::Transcribing;
+        assert!(service.free_for(false).is_err());
+        assert!(service.free_for(true).is_ok());
+    }
+
+    #[test]
+    fn barge_in_held_as_ignored_during_turn() {
+        let mut later = VecDeque::new();
+        hold(Command::BargeIn(Box::default(), vec![1, 2, 3]), &mut later);
+        assert!(later.is_empty());
     }
 }

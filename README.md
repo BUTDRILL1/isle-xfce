@@ -77,7 +77,7 @@ Volume, brightness, Caps Lock, charging status, low battery, and desktop notific
 
 ### Plus More Built-In Goodies
 - **⚡ Lightning AC Mode**: Plug in AC with the Lightning profile active to unleash rising Cairo-rendered lightning bolts and an animated perimeter glow around the notch.
-- **🎙️ Live Talkback Voice Assistant**: Powered by **NVIDIA NIM** + local **Whisper / Parakeet STT** + **Piper TTS**. Ask questions, run system actions, or have a natural hands-free back-and-forth with an expressive, bouncing bot face.
+- **🎙️ Live Talkback Voice Assistant**: Powered by **NVIDIA NIM** (or **BUTLER**) + local **Whisper / Parakeet STT** + **Piper TTS**, with built-in web search & weather lookup, spoken status narration (`Speak Status Lines`), and instant mid-way interruption by tapping the face, pressing `Super+I`, typing, or optional hands-free **Interrupt by Voice** (best with headphones; PipeWire/Pulse `isle_aec` optional on speakers).
 - **🎵 MPRIS Media & Synced Lyrics**: Control Spotify, browsers, or any MPRIS player with album art and synced lyrics.
 - **📋 Clipboard Shelf & Drag-and-Drop**: Quick access to recent text, images, and dropped files.
 
@@ -139,7 +139,7 @@ sudo ./scripts/install-hp-charge-limit.sh
 | **Click** the notch / alert | Opens the relevant tab or expands immediately |
 | **Middle-click** the notch | Play / Pause current media |
 | **Right-click** the notch | Dismisses active alert or focuses the media player |
-| `Super + I` | Toggles the **Live Talkback / Voice Assistant** (`640×380`) |
+| `Super + I` | Opens or interrupts the **Live Talkback / Voice Assistant** (`640×380`) mid-reply |
 
 ---
 

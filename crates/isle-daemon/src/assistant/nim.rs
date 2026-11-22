@@ -311,6 +311,57 @@ fn native_tools() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "web_search",
+                "description": "Search the web for current facts, news, specs, or instant answers. Use this instead of open_url whenever answering a question.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "Search query."
+                        }
+                    },
+                    "required": ["query"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "weather",
+                "description": "Get current temperature, conditions, and today's forecast for a named city or place (e.g. Noida, London). Never use open_url for weather.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "place": {
+                            "type": "string",
+                            "description": "City or place name."
+                        }
+                    },
+                    "required": ["place"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "read_url",
+                "description": "Fetch and read readable text from a public http/https webpage found via web_search.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {
+                            "type": "string",
+                            "description": "Public URL to read."
+                        }
+                    },
+                    "required": ["url"]
+                }
+            }
+        }),
     ]
 }
 
@@ -460,6 +511,7 @@ impl Nim {
         let api_key = self.api_key.clone();
         let activity_tx = activity.cloned();
         let draft_tx = draft.cloned();
+        let epoch = super::speak::epoch();
 
         let (accumulated_content, tool_calls) = tokio::task::spawn_blocking(move || -> anyhow::Result<(String, Vec<ToolCallChunk>)> {
             let request = crate::http::post(ENDPOINT, REQUEST_TIMEOUT);
@@ -491,6 +543,7 @@ impl Nim {
             let mut thinking_sent = false;
 
             while reader.read_line(&mut line)? > 0 {
+                if super::speak::epoch() != epoch { break; }
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
                     line.clear();
@@ -529,7 +582,7 @@ impl Nim {
                                                     && (accumulated.contains("\"actions\": []") || accumulated.contains("\"actions\":[]"))
                                                     && tool_chunks.is_empty()
                                                 {
-                                                    super::speak::stream(say);
+                                                    super::speak::stream_if(epoch, say);
                                                 }
                                             } else if !accumulated.trim_start().starts_with('{')
                                                 && !accumulated.trim_start().starts_with("```")
@@ -538,7 +591,7 @@ impl Nim {
                                                     tx.send(accumulated.clone()).ok();
                                                 }
                                                 if tool_chunks.is_empty() {
-                                                    super::speak::stream(&accumulated);
+                                                    super::speak::stream_if(epoch, &accumulated);
                                                 }
                                             }
                                         }
@@ -546,7 +599,7 @@ impl Nim {
 
                                     // Handle streaming tool calls
                                     if let Some(tools_arr) = delta.get("tool_calls").and_then(Value::as_array) {
-                                        super::speak::stop();
+                                        super::speak::retract_stream();
                                         for tool_val in tools_arr {
                                             let index = tool_val.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
                                             let entry = tool_chunks.entry(index).or_default();
@@ -612,6 +665,9 @@ impl Nim {
                     "top_processes" => json!({
                         "type": "top_processes",
                     }),
+                    "web_search" => json!({ "type": "web_search", "query": parsed_args.get("query").and_then(Value::as_str).unwrap_or("") }),
+                    "weather" => json!({ "type": "weather", "place": parsed_args.get("place").and_then(Value::as_str).unwrap_or("") }),
+                    "read_url" => json!({ "type": "read_url", "url": parsed_args.get("url").and_then(Value::as_str).unwrap_or("") }),
                     other => {
                         let mut act = parsed_args.clone();
                         if let Some(map) = act.as_object_mut() {
@@ -678,6 +734,9 @@ mod tests {
         assert!(names.contains(&"read_text"));
         assert!(names.contains(&"find_apps"));
         assert!(names.contains(&"top_processes"));
+        assert!(names.contains(&"web_search"));
+        assert!(names.contains(&"weather"));
+        assert!(names.contains(&"read_url"));
     }
 
     #[test]

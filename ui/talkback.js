@@ -159,11 +159,28 @@ export const TalkbackView = GObject.registerClass({
         }
 
         if (this._daemon) {
-            const context = JSON.stringify(this._settingsStore.buildAssistantContext());
+            const context = JSON.stringify(this._settingsStore.buildAssistantContext({ live: true }));
             this._daemon.call('assistant', 'Listen', context).catch(err => {
                 console.warn(`Isle: Talkback Listen D-Bus call failed: ${err.message}`);
                 this._face.setForm('confused');
                 this._statusLbl.set_text('Error starting voice');
+            });
+        }
+    }
+
+    _interrupt() {
+        this._open = true;
+        this._clearTimers();
+        this._face.setSpeaking(false);
+        this._face.setForm('listening');
+        this._statusLbl.set_text('Listening…');
+        if (this._daemon?.state?.assistant) {
+            this._startTurn = this._daemon.state.assistant.turn || 0;
+        }
+        if (this._daemon) {
+            const context = JSON.stringify(this._settingsStore.buildAssistantContext({ live: true }));
+            this._daemon.call('assistant', 'Listen', context).catch(err => {
+                console.warn(`Isle: Talkback interrupt Listen failed: ${err.message}`);
             });
         }
     }
@@ -198,6 +215,10 @@ export const TalkbackView = GObject.registerClass({
             this.close();
             return;
         }
+        if (['thinking', 'transcribing', 'acting', 'reply'].includes(state?.phase)) {
+            this._interrupt();
+            return;
+        }
         this.open();
     }
 
@@ -207,6 +228,8 @@ export const TalkbackView = GObject.registerClass({
 
         const phase = state.phase;
         if (phase === 'listening') {
+            this._clearTimers();
+            this._startTurn = state.turn || 0;
             this._face.setSpeaking(false);
             this._face.setForm('listening');
             this._statusLbl.set_text(state.heard ? `“${state.heard}”` : 'Listening…');
@@ -226,12 +249,12 @@ export const TalkbackView = GObject.registerClass({
                 if (this._speakPollId) GLib.source_remove(this._speakPollId);
                 let checks = 0;
                 const pollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 180, () => {
-                    if (!this._open || this._speakPollId !== pollId) {
+                    if (!this._open || this._speakPollId !== pollId || this._daemon?.state?.assistant?.phase === 'listening') {
                         return GLib.SOURCE_REMOVE;
                     }
                     checks++;
                     this._daemon.attemptQuietly('assistant', 'Speaking').then(({ result }) => {
-                        if (!this._open || this._speakPollId !== pollId) return;
+                        if (!this._open || this._speakPollId !== pollId || this._daemon?.state?.assistant?.phase === 'listening') return;
                         const speaking = Array.isArray(result) ? Boolean(result[0]) : Boolean(result);
                         if ((!speaking && checks > 3) || checks > 140) {
                             this._speakPollId = 0;
@@ -242,10 +265,11 @@ export const TalkbackView = GObject.registerClass({
 
                             this._autoCloseId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 350, () => {
                                 this._autoCloseId = 0;
+                                if (!this._open || this._daemon?.state?.assistant?.phase === 'listening') return GLib.SOURCE_REMOVE;
                                 if (this._open && this._daemon) {
                                     this._startTurn = this._daemon?.state?.assistant?.turn || 0;
                                     this._daemon.call('assistant', 'Listen', JSON.stringify(
-                                        this._settingsStore.buildAssistantContext()
+                                        this._settingsStore.buildAssistantContext({ live: true })
                                     )).catch(() => {});
                                 }
                                 return GLib.SOURCE_REMOVE;

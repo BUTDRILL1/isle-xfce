@@ -505,7 +505,12 @@ export function init() {
                         updateVisibility(true);
                     } else if (cmd === 'toggle') {
                         if (win.has_css_class('isle-mode-talkback') || talkbackView.isOpen) {
-                            talkbackView.close();
+                            const phase = daemon?.state?.assistant?.phase;
+                            if (phase && phase !== 'listening' && phase !== 'idle' && phase !== 'error') {
+                                talkbackView._interrupt();
+                            } else {
+                                talkbackView.close();
+                            }
                         } else {
                             openTalkback();
                         }

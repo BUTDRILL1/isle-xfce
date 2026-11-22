@@ -195,6 +195,8 @@ export function createDefaults() {
             language: 'auto',
             keepChat: 'day',
             ttsEnabled: true,
+            bargeInVoice: false,
+            narrateSteps: true,
         },
         usage: {
             enabled: false,
@@ -369,6 +371,8 @@ export class SettingsStore {
             if (typeof a.language === 'string' && VALID_LANGUAGES.has(a.language)) d.assistant.language = a.language;
             if (typeof a.keepChat === 'string' && VALID_KEEP_CHAT.has(a.keepChat)) d.assistant.keepChat = a.keepChat;
             if (a.ttsEnabled !== undefined) d.assistant.ttsEnabled = Boolean(a.ttsEnabled);
+            if (typeof a.bargeInVoice === 'boolean') d.assistant.bargeInVoice = a.bargeInVoice;
+            if (typeof a.narrateSteps === 'boolean') d.assistant.narrateSteps = a.narrateSteps;
         }
 
         if (src.usage && typeof src.usage === 'object') {
@@ -605,7 +609,7 @@ export class SettingsStore {
         return true;
     }
 
-    buildAssistantContext() {
+    buildAssistantContext(opts = {}) {
         const a = this._state.assistant;
         const isCustom = a.mode === 'custom';
         return {
@@ -623,6 +627,8 @@ export class SettingsStore {
             whisper_model: a.whisperModel,
             language: a.language,
             keep_chat: a.keepChat,
+            narrate_steps: Boolean(a.narrateSteps),
+            barge_in: Boolean(opts?.live && a.bargeInVoice),
         };
     }
 

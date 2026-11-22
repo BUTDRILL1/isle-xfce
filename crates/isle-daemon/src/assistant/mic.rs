@@ -22,18 +22,25 @@ pub struct Mic {
 }
 
 impl Mic {
-    /// Starts recording; the recorder is killed when this is dropped.
-    pub fn start() -> std::io::Result<Self> {
-        let mut child = Command::new("parec")
-            // Tagged as Isle's own, so the island does not take it for a call.
-            .args([
-                "--raw",
-                "--latency-msec=20",
-                "--rate=16000",
-                "--channels=1",
-                "--format=s16le",
-                "--property=application.id=io.github.zickrian.isle",
-            ])
+    /// Starts recording with an optional device; the recorder is killed when this is dropped.
+    pub fn start_with(device: Option<&str>) -> std::io::Result<Self> {
+        // Normal `parec` startup click removal; barge-in compensates with its 600ms pre-roll.
+        let warmup_chunks = 3u8;
+        let mut cmd = Command::new("parec");
+        cmd.args([
+            "--raw",
+            "--latency-msec=20",
+            "--rate=16000",
+            "--channels=1",
+            "--format=s16le",
+            "--property=application.id=io.github.zickrian.isle",
+        ]);
+        if let Some(dev) = device {
+            if !dev.is_empty() {
+                cmd.arg(format!("--device={dev}"));
+            }
+        }
+        let mut child = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -44,10 +51,10 @@ impl Mic {
         let (sender, chunks) = mpsc::channel(64);
         let reader = tokio::spawn(async move {
             let mut bytes = vec![0u8; CHUNK_SAMPLES * 2];
-            let mut warmup_chunks = 3u8;
+            let mut warmup = warmup_chunks;
             while stdout.read_exact(&mut bytes).await.is_ok() {
-                if warmup_chunks > 0 {
-                    warmup_chunks -= 1;
+                if warmup > 0 {
+                    warmup -= 1;
                     continue;
                 }
                 let raw: Vec<i16> = bytes
@@ -73,15 +80,144 @@ impl Mic {
         })
     }
 
+    /// Starts recording; the recorder is killed when this is dropped.
+    pub fn start() -> std::io::Result<Self> {
+        Self::start_with(None)
+    }
+
     /// The next chunk; `None` once the recorder stopped.
     pub async fn chunk(&mut self) -> Option<Vec<i16>> {
         self.chunks.recv().await
     }
 }
 
+/// Finds first tab/whitespace column #2 starting with `"isle_aec"`.
+fn parse_aec_name(short_list: &str) -> Option<String> {
+    for line in short_list.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() > 1 && cols[1].starts_with("isle_aec") {
+            return Some(cols[1].to_string());
+        }
+    }
+    None
+}
+
+/// Queries active AEC source via `pactl list short sources`.
+pub fn aec_source() -> Option<String> {
+    let output = std::process::Command::new("pactl")
+        .args(["list", "short", "sources"])
+        .output()
+        .ok()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_aec_name(&stdout)
+}
+
+/// Queries active AEC sink via `pactl list short sinks`.
+#[allow(dead_code)]
+pub fn aec_sink() -> Option<String> {
+    let output = std::process::Command::new("pactl")
+        .args(["list", "short", "sinks"])
+        .output()
+        .ok()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_aec_name(&stdout)
+}
+
+fn sink_looks_private(default_sink: &str, pactl_list_sinks: &str) -> bool {
+    let lower_default = default_sink.to_ascii_lowercase();
+    if lower_default.contains("headphone")
+        || lower_default.contains("headset")
+        || lower_default.contains("bluez")
+        || lower_default.contains("usb")
+    {
+        return true;
+    }
+
+    for block in pactl_list_sinks.split("Sink #") {
+        if block.is_empty() {
+            continue;
+        }
+        let mut matches_name = false;
+        let mut active_port = String::new();
+        for line in block.lines() {
+            let trimmed = line.trim();
+            if let Some(name) = trimmed.strip_prefix("Name:") {
+                if name.trim() == default_sink {
+                    matches_name = true;
+                }
+            }
+            if let Some(port) = trimmed.strip_prefix("Active Port:") {
+                active_port = port.trim().to_ascii_lowercase();
+            }
+        }
+        if matches_name {
+            if active_port.contains("headphone")
+                || active_port.contains("headset")
+                || active_port.contains("handsfree")
+                || active_port.contains("bluez")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Queries default sink and checks if output is private (headphones/headset/bluez/usb).
+pub fn output_is_private() -> bool {
+    let default_sink_output = std::process::Command::new("pactl")
+        .args(["get-default-sink"])
+        .output();
+    let default_sink = match default_sink_output {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        _ => return false,
+    };
+
+    let sinks_output = std::process::Command::new("pactl")
+        .args(["list", "sinks"])
+        .output();
+    let sinks_str = match sinks_output {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).to_string(),
+        _ => String::new(),
+    };
+
+    sink_looks_private(&default_sink, &sinks_str)
+}
+
 impl Drop for Mic {
     /// Stops the reader; `kill_on_drop` takes care of the recorder.
     fn drop(&mut self) {
         self.reader.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_aec_name() {
+        let list = "0\talsa_input.pci\tmodule-alsa\tfloat32le\n1\tisle_aec.source\tmodule-null-sink\ts16le\n";
+        assert_eq!(parse_aec_name(list), Some("isle_aec.source".to_string()));
+
+        let empty = "0\talsa_input\n";
+        assert_eq!(parse_aec_name(empty), None);
+    }
+
+    #[test]
+    fn test_sink_looks_private() {
+        // Built-in speaker (not private)
+        let sinks_speaker = "Sink #0\n\tName: alsa_output.pci\n\tActive Port: analog-output-speaker\n";
+        assert!(!sink_looks_private("alsa_output.pci", sinks_speaker));
+
+        // Bluetooth sink by name
+        assert!(sink_looks_private("bluez_output.foo", sinks_speaker));
+
+        // USB headset by name
+        assert!(sink_looks_private("alsa_output.usb-headset", sinks_speaker));
+
+        // Built-in sink name but active port is headphones
+        let sinks_headphones = "Sink #0\n\tName: alsa_output.pci\n\tActive Port: analog-output-headphones\n";
+        assert!(sink_looks_private("alsa_output.pci", sinks_headphones));
     }
 }

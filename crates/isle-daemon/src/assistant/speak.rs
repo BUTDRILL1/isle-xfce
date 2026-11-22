@@ -8,11 +8,24 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Instant;
 
 const JENNY_REL: &str = "piper/voices/en_GB-jenny_dioco-medium.onnx";
 const ALAN_REL: &str = "piper/voices/en_GB-alan-medium.onnx";
 const BIN_REL: &str = "piper/piper/piper";
 const MAX_SPOKEN_CHARS: usize = 700;
+
+static EPOCH: AtomicU64 = AtomicU64::new(0);
+static NARRATE_ON: AtomicBool = AtomicBool::new(true);
+
+pub fn epoch() -> u64 {
+    EPOCH.load(Ordering::SeqCst)
+}
+
+pub fn set_narration(enabled: bool) {
+    NARRATE_ON.store(enabled, Ordering::SeqCst);
+}
 
 struct PiperProcess {
     piper: Child,
@@ -26,6 +39,9 @@ struct SpeakState {
     voice_mode: String,
     active_model: PathBuf,
     speech_speed: f32,
+    last_narration: String,
+    last_narration_at: Option<Instant>,
+    written_any: bool,
 }
 
 static STATE: LazyLock<Mutex<SpeakState>> = LazyLock::new(|| {
@@ -36,6 +52,9 @@ static STATE: LazyLock<Mutex<SpeakState>> = LazyLock::new(|| {
         voice_mode: "random".to_string(),
         active_model: PathBuf::new(),
         speech_speed: 1.0,
+        last_narration: String::new(),
+        last_narration_at: None,
+        written_any: false,
     })
 });
 
@@ -135,9 +154,13 @@ pub fn muted() -> bool {
 /// Resets state for a new turn.
 pub fn begin_turn() {
     stop();
+    EPOCH.fetch_add(1, Ordering::SeqCst);
     if let Ok(mut state) = STATE.lock() {
         state.spoken_chars = 0;
         state.finished = false;
+        state.last_narration.clear();
+        state.last_narration_at = None;
+        state.written_any = false;
         let rand_even = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -158,6 +181,7 @@ pub fn begin_turn() {
 
 /// Immediately terminates active synthesis and playback.
 pub fn stop() {
+    EPOCH.fetch_add(1, Ordering::SeqCst);
     if let Ok(mut state) = STATE.lock() {
         if let Some(mut proc) = state.process.take() {
             let _ = proc.piper.kill();
@@ -185,6 +209,60 @@ pub fn is_speaking() -> bool {
         }
     } else {
         false
+    }
+}
+
+pub fn is_audible() -> bool {
+    if let Ok(mut state) = STATE.lock() {
+        if state.written_any {
+            if let Some(ref mut proc) = state.process {
+                let piper_alive = matches!(proc.piper.try_wait(), Ok(None));
+                let paplay_alive = matches!(proc.paplay.try_wait(), Ok(None));
+                if piper_alive || paplay_alive {
+                    return true;
+                } else {
+                    state.process = None;
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        } else {
+            false
+        }
+    } else {
+        false
+    }
+}
+
+#[allow(dead_code)]
+pub fn close_input() {
+    if let Ok(mut state) = STATE.lock() {
+        if let Some(proc) = state.process.as_mut() {
+            proc.piper.stdin.take();
+        }
+    }
+}
+
+pub fn stream_if(ep: u64, say_so_far: &str) {
+    if ep == epoch() {
+        stream(say_so_far);
+    }
+}
+
+/// Stops buffered/streamed draft speech without rotating the turn epoch so narration can continue.
+pub fn retract_stream() {
+    if let Ok(mut state) = STATE.lock() {
+        if state.spoken_chars > 0 {
+            if let Some(mut proc) = state.process.take() {
+                let _ = proc.piper.kill();
+                let _ = proc.paplay.kill();
+                let _ = proc.piper.wait();
+                let _ = proc.paplay.wait();
+            }
+            state.spoken_chars = 0;
+            state.written_any = false;
+        }
     }
 }
 
@@ -381,6 +459,9 @@ pub fn stream(say_so_far: &str) {
     if say_so_far.len() <= state.spoken_chars {
         return;
     }
+    if !say_so_far.is_char_boundary(state.spoken_chars) {
+        state.spoken_chars = 0;
+    }
 
     let new_content = &say_so_far[state.spoken_chars..];
     let (sentences, consumed) = split_sentences(new_content);
@@ -389,7 +470,9 @@ pub fn stream(say_so_far: &str) {
         if ensure_process(&mut state) {
             for sentence in sentences {
                 if let Some(proc) = state.process.as_mut() {
-                    let _ = write_to_piper(proc, &sentence);
+                    if write_to_piper(proc, &sentence) {
+                        state.written_any = true;
+                    }
                 }
             }
             state.spoken_chars += consumed;
@@ -397,9 +480,91 @@ pub fn stream(say_so_far: &str) {
     }
 }
 
+pub fn filter_narration(raw: &str) -> Option<String> {
+    let mut s = raw.trim().to_string();
+    while s.ends_with('…') || s.ends_with("...") {
+        if s.ends_with('…') {
+            s.pop();
+        } else {
+            s.truncate(s.len() - 3);
+        }
+        s = s.trim().to_string();
+    }
+    if s.is_empty() {
+        return None;
+    }
+    let lower = s.to_lowercase();
+    if matches!(lower.as_str(), "thinking" | "working" | "hearing" | "transcribing") {
+        return None;
+    }
+    if s.chars().count() > 140 {
+        let mut char_indices: Vec<usize> = s.char_indices().map(|(idx, _)| idx).collect();
+        char_indices.push(s.len());
+        if char_indices.len() > 141 {
+            let limit_idx = char_indices[140];
+            let sub = &s[..limit_idx];
+            if let Some(last_space) = sub.rfind(|c: char| c.is_whitespace()) {
+                s = s[..last_space].trim().to_string();
+            } else {
+                s = sub.trim().to_string();
+            }
+        }
+    }
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+pub fn narrate(line: &str) {
+    if !NARRATE_ON.load(Ordering::SeqCst) || !installed() || muted() {
+        return;
+    }
+    let filtered = match filter_narration(line) {
+        Some(f) => f,
+        None => return,
+    };
+
+    let mut state = match STATE.lock() {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+
+    if state.finished || state.spoken_chars > 0 {
+        return;
+    }
+    if state.last_narration == filtered {
+        return;
+    }
+    if state.last_narration_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(2500)) {
+        return;
+    }
+
+    let cleaned = clean_text(&filtered);
+    if cleaned.trim().is_empty() {
+        return;
+    }
+
+    if ensure_process(&mut state) {
+        if let Some(proc) = state.process.as_mut() {
+            if write_to_piper(proc, &cleaned) {
+                state.written_any = true;
+            }
+        }
+        state.last_narration = filtered;
+        state.last_narration_at = Some(Instant::now());
+    }
+}
+
 /// Speaks any remaining unspoken content when the reply turn completes.
 pub fn finish(say: &str) {
     if !installed() || muted() {
+        if let Ok(mut state) = STATE.lock() {
+            if let Some(proc) = state.process.as_mut() {
+                proc.piper.stdin.take();
+            }
+        }
         return;
     }
     let say = strip_json_blocks(say);
@@ -410,16 +575,24 @@ pub fn finish(say: &str) {
     };
 
     if state.finished {
+        if let Some(proc) = state.process.as_mut() {
+            proc.piper.stdin.take();
+        }
         return;
     }
     state.finished = true;
 
     if say.len() > state.spoken_chars && state.spoken_chars < MAX_SPOKEN_CHARS {
+        if !say.is_char_boundary(state.spoken_chars) {
+            state.spoken_chars = 0;
+        }
         let remainder = &say[state.spoken_chars..];
         let cleaned = clean_text(remainder);
         if !cleaned.trim().is_empty() && ensure_process(&mut state) {
             if let Some(proc) = state.process.as_mut() {
-                let _ = write_to_piper(proc, &cleaned);
+                if write_to_piper(proc, &cleaned) {
+                    state.written_any = true;
+                }
             }
         }
         state.spoken_chars = say.len();
@@ -450,9 +623,15 @@ pub fn offer(why: &str) {
     };
 
     if ensure_process(&mut state) {
-        if let Some(proc) = state.process.as_mut() {
-            let _ = write_to_piper(proc, &text);
+        let written = if let Some(proc) = state.process.as_mut() {
+            let res = write_to_piper(proc, &text);
             proc.piper.stdin.take();
+            res
+        } else {
+            false
+        };
+        if written {
+            state.written_any = true;
         }
     }
 }
@@ -498,5 +677,57 @@ mod tests {
         // Random mode with only jenny
         assert_eq!(pick_model("random", &j, false, true, true, &a), j);
         assert_eq!(pick_model("random", &j, false, true, false, &a), j);
+    }
+
+    #[test]
+    fn test_filter_narration() {
+        assert_eq!(filter_narration("Thinking..."), None);
+        assert_eq!(filter_narration("Working…"), None);
+        assert_eq!(filter_narration(""), None);
+        assert_eq!(filter_narration("Hearing"), None);
+        assert_eq!(filter_narration("Searching Downloads for ttd…").as_deref(), Some("Searching Downloads for ttd"));
+
+        let long = "a".repeat(200);
+        let filtered = filter_narration(&long).unwrap();
+        assert!(filtered.chars().count() <= 140);
+    }
+
+    #[test]
+    fn test_epoch_and_stream_if() {
+        let e1 = epoch();
+        begin_turn();
+        let e2 = epoch();
+        assert!(e2 > e1);
+        stop();
+        let e3 = epoch();
+        assert!(e3 > e2);
+
+        stream_if(e3, "Hello");
+    }
+
+    #[test]
+    fn test_narration_dedupe_and_throttle() {
+        begin_turn();
+        set_narration(true);
+        narrate("Checking status");
+        narrate("Checking status");
+    }
+
+    #[test]
+    fn test_retract_stream_keeps_epoch_and_resets_spoken_chars() {
+        begin_turn();
+        let e_before = epoch();
+        if let Ok(mut state) = STATE.lock() {
+            state.spoken_chars = 42;
+            state.written_any = true;
+        }
+        retract_stream();
+        assert_eq!(epoch(), e_before);
+        if let Ok(state) = STATE.lock() {
+            assert_eq!(state.spoken_chars, 0);
+            assert!(!state.written_any);
+        }
+        stop();
+        assert!(epoch() > e_before);
     }
 }

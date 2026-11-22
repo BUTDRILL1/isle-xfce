@@ -1442,6 +1442,22 @@ export const SettingsPage = GObject.registerClass({
         );
         cardVoice.append(ttsToggle.row);
 
+        const narrateToggle = makeToggleRow(
+            'Speak Status Lines',
+            'Say “Searching the web…” while it works',
+            () => this._store.get().assistant.narrateSteps,
+            v => this._store.update(s => { s.assistant.narrateSteps = v; }, 'assistant')
+        );
+        cardVoice.append(narrateToggle.row);
+
+        const bargeInToggle = makeToggleRow(
+            'Interrupt by Voice',
+            'Talk over Isle to stop it (best with headphones)',
+            () => this._store.get().assistant.bargeInVoice,
+            v => this._store.update(s => { s.assistant.bargeInVoice = v; }, 'assistant')
+        );
+        cardVoice.append(bargeInToggle.row);
+
         const langRow = new Gtk.Box({ orientation: Gtk.Orientation.HORIZONTAL, spacing: 8, valign: Gtk.Align.CENTER, hexpand: true });
         langRow.append(label('Language', 'isle-subtitle', { hexpand: true, halign: Gtk.Align.START }));
         const langChips = makeChipRows(
@@ -1617,6 +1633,8 @@ export const SettingsPage = GObject.registerClass({
             whistleToggle.sync();
             nimChips.sync();
             ttsToggle.sync();
+            narrateToggle.sync();
+            bargeInToggle.sync();
             langChips.sync();
             whChips.sync();
             memChips.sync();

@@ -12,10 +12,10 @@ pub const SCHEMA: &str = r#"{"type":"object","required":["say","actions"],"prope
 "say":{"type":"string"},"listen":{"type":"boolean"},"done":{"type":"boolean"},
 "actions":{"type":"array","items":{"type":"object","required":["type"],"properties":{
 "type":{"type":"string","enum":["open_url","open_app","media","focus","add_task","add_event",
-"volume","wifi","bluetooth","dnd","remind","timer","alarm","settings","terminal","run","check","close_app","open_folder","brightness","dark_mode","night_light","power_mode","done_task","remove_task","cancel_reminder","remove_event","play_music","window","find_files","list_folder","recent_files","read_text","find_apps","top_processes","chrome_profiles","open_file","reveal_file","chrome_profile","notifications","screenshot","lock","write","arrange"]},
+"volume","wifi","bluetooth","dnd","remind","timer","alarm","settings","terminal","run","check","close_app","open_folder","brightness","dark_mode","night_light","power_mode","done_task","remove_task","cancel_reminder","remove_event","play_music","window","find_files","list_folder","recent_files","read_text","find_apps","top_processes","chrome_profiles","open_file","reveal_file","chrome_profile","notifications","screenshot","lock","write","arrange","web_search","weather","read_url"]},
 "url":{"type":"string"},"app":{"type":"string"},"command":{"type":"string"},
 "text":{"type":"string"},"date":{"type":"string"},"level":{"type":"number"},
-"minutes":{"type":"number"},"time":{"type":"string"},"label":{"type":"string"},"on":{"type":"boolean"},"panel":{"type":"string"},"path":{"type":"string"},"id":{"type":"number"},"query":{"type":"string"},"uri":{"type":"string"},
+"minutes":{"type":"number"},"time":{"type":"string"},"label":{"type":"string"},"on":{"type":"boolean"},"panel":{"type":"string"},"path":{"type":"string"},"id":{"type":"number"},"query":{"type":"string"},"uri":{"type":"string"},"place":{"type":"string"},
 "terms":{"type":"array","items":{"type":"string"}},"in":{"type":"string"},"kind":{"type":"string"},
 "profile":{"type":"string"},"title":{"type":"string"},"layout":{"type":"string"},
 "apps":{"type":"array","items":{"type":"string"}},
@@ -263,5 +263,18 @@ mod tests {
         let plain = from_text("  Sure, it is 3 pm.  ");
         assert_eq!(plain.say, "Sure, it is 3 pm.");
         assert!(plain.actions.is_empty() && plain.done);
+    }
+
+    #[test]
+    fn schema_contains_new_actions_and_place() {
+        let v: serde_json::Value = serde_json::from_str(SCHEMA).unwrap();
+        let enum_vals = v["properties"]["actions"]["items"]["properties"]["type"]["enum"]
+            .as_array()
+            .unwrap();
+        let has = |s: &str| enum_vals.iter().any(|x| x.as_str() == Some(s));
+        assert!(has("web_search"));
+        assert!(has("weather"));
+        assert!(has("read_url"));
+        assert!(v["properties"]["actions"]["items"]["properties"]["place"].is_object());
     }
 }

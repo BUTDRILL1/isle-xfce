@@ -394,7 +394,14 @@ export const AssistantView = GObject.registerClass({
     }
 
     _toggleListen() {
-        if (this._daemon?.state?.assistant?.phase === 'listening') {
+        if (this._pendingDecision) {
+            this._pendingDecision.resolve('denied');
+            this._pendingDecision = null;
+            this._commandCard?.set_visible?.(false);
+        }
+
+        const state = this._daemon?.state?.assistant?.phase;
+        if (state === 'listening') {
             this._daemon.call('assistant', 'Stop').catch(err => {
                 console.warn(`Isle: Assistant Stop D-Bus call failed: ${err.message}`);
             });
@@ -420,6 +427,11 @@ export const AssistantView = GObject.registerClass({
     _submit() {
         const text = this._entry.get_text().trim();
         if (!text) return;
+        if (this._pendingDecision) {
+            this._pendingDecision.resolve('denied');
+            this._pendingDecision = null;
+            this._commandCard?.set_visible?.(false);
+        }
         this._entry.set_text('');
 
         // 1. Add user message to history
