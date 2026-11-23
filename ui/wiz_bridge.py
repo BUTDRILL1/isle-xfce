@@ -17,6 +17,14 @@ import sys
 import threading
 import time
 
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from wiz_onset import MultiBandOnsetDetector
+from wiz_strobe import StrobeController
+from wiz_tempo import TempoTracker
+
 WIZ_PORT = 38899
 BUFFER_SIZE = 512
 SAMPLE_RATE = 48000
@@ -124,16 +132,16 @@ class MusicSyncEngine:
         self.fire_last = 0.0
         self.fire_rgb = (255, 100, 0)
         self.sesh_last_beat_time = 0.0
+        self.onset = MultiBandOnsetDetector()
+        self.tempo = TempoTracker()
+        self.strobe = StrobeController()
         self.smooth_rgb = None
         self.last_rgb = (255, 160, 80)
         self.last_sent_rgb = None
         self.last_sent_dim = None
-        self.strobe_idx = 0
-        self.strobe_until = 0.0
         self.strobe_dark = False
         self.zero_fade = False
         self.dark_dim = 1
-        self.last_spike_time = 0.0
 
     def start(self):
         if self.running:
@@ -157,10 +165,10 @@ class MusicSyncEngine:
     def set_theme(self, theme):
         if theme in MUSIC_THEMES:
             self.theme = theme
+            self.strobe.reset()
             self.smooth_rgb = None
             self.last_sent_rgb = None
             self.last_sent_dim = None
-            self.strobe_until = 0.0
 
     def set_brightness(self, brightness):
         self.brightness = max(10, min(100, int(brightness)))
@@ -204,7 +212,8 @@ class MusicSyncEngine:
 
     def _send_rgb(self, r, g, b, dimming, force=False):
         rgb = (max(0, min(255, int(r))), max(0, min(255, int(g))), max(0, min(255, int(b))))
-        dim = max(10, min(100, int(dimming)))
+        min_dim = self.dark_dim if self.theme == "strobe" else 10
+        dim = max(min_dim, min(100, int(dimming)))
         was_dark = self.strobe_dark
         if not force and not was_dark and self.last_sent_rgb is not None and self.last_sent_dim == dim:
             if sum(abs(a - b) for a, b in zip(rgb, self.last_sent_rgb)) < 4:
@@ -228,7 +237,7 @@ class MusicSyncEngine:
         """Returns (bass, mid, high) ratios and the kick-band spectral flux."""
         if float(np.max(np.abs(ring))) < 1e-5:
             self.prev_kick_mag = None
-            return 0.0, 0.0, 0.0, 0.0
+            return 0.0, 0.0, 0.0, 0.0, None
         fft_mag = np.abs(np.fft.rfft(ring * window))
         bass_raw = float(fft_mag[(freqs >= 20) & (freqs < 250)].mean())
         mid_raw = float(fft_mag[(freqs >= 250) & (freqs < 2000)].mean())
@@ -243,7 +252,7 @@ class MusicSyncEngine:
         else:
             flux = float(np.maximum(0.0, kick - self.prev_kick_mag).sum())
         self.prev_kick_mag = kick
-        return bass_raw / total, mid_raw / total, high_raw / total, flux
+        return bass_raw / total, mid_raw / total, high_raw / total, flux, fft_mag
 
     def _detect_beat(self, flux, rms):
         """Adaptive onset threshold: mean + k·std of the last ~1s of kick flux."""
@@ -264,7 +273,8 @@ class MusicSyncEngine:
             return True
         return False
 
-    def _render_frame(self, is_beat, dt):
+    def _render_frame(self, is_beat, dt, now=None):
+        now = time.perf_counter() if now is None else now
         cfg = MUSIC_THEMES.get(self.theme, MUSIC_THEMES["rainbow"])
         mode = cfg["mode"]
         palette = cfg.get("palette")
@@ -273,17 +283,12 @@ class MusicSyncEngine:
         dt_scale = min(3.0, max(0.2, dt / 0.05))  # Normalized to 20 FPS reference
 
         if mode == "blackout_strobe":
-            now = time.perf_counter()
-            if is_beat:
-                self.strobe_idx = (self.strobe_idx + 1) % len(palette)
-                self.strobe_until = now + 0.095
-                rgb = palette[self.strobe_idx]
+            action, rgb, dim = self.strobe.render(now, self.brightness, self.zero_fade, self.dark_dim)
+            if action == "rgb" and rgb is not None:
                 self.last_rgb = rgb
-                self._send_rgb(rgb[0], rgb[1], rgb[2], self.brightness, force=True)
-                return
-            if now < self.strobe_until:
-                return
-            self._send_blackout()
+                self._send_rgb(rgb[0], rgb[1], rgb[2], dim, force=is_beat)
+            else:
+                self._send_blackout()
             return
         if mode == "bass_strobe":
             if is_beat:
@@ -404,8 +409,10 @@ class MusicSyncEngine:
         import numpy as np  # Lazy import to save RAM when idle/static
 
         self._probe_bulb_capabilities()
+        self.onset.reset()
+        self.tempo.reset()
+        self.strobe.reset()
         self.strobe_dark = False
-        self.strobe_until = 0.0
         device = self._resolve_device()
         proc = None
         last_device_check = time.perf_counter()
@@ -439,7 +446,7 @@ class MusicSyncEngine:
                 buf.extend(chunk)
 
                 # Keep only the most recent frames to prevent pipe queue backlog
-                if len(buf) > FRAME_BYTES * 3:
+                if len(buf) > FRAME_BYTES * 24:
                     del buf[: len(buf) - FRAME_BYTES]
 
                 while len(buf) >= FRAME_BYTES and self.running:
@@ -463,6 +470,8 @@ class MusicSyncEngine:
                             if not held_silence or (self.theme == "strobe" and not self.strobe_dark):
                                 held_silence = True
                                 if self.theme == "strobe":
+                                    self.tempo.reset()
+                                    self.strobe.reset()
                                     self._send_blackout(force=True)
                                 else:
                                     min_b = max(10, int(self.brightness * 0.28))
@@ -482,20 +491,27 @@ class MusicSyncEngine:
                     else:
                         self.agc_peak = max(0.015, self.agc_peak * 0.9965)
 
-                    bass, mid, high, flux = self._compute_bands(np, window, freqs, ring)
+                    bass, mid, high, flux, fft_mag = self._compute_bands(np, window, freqs, ring)
                     self.bass_smooth += 0.5 * (bass - self.bass_smooth)
                     self.mid_smooth += 0.35 * (mid - self.mid_smooth)
                     self.high_smooth += 0.45 * (high - self.high_smooth)
 
-                    if self._detect_beat(flux, rms):
-                        self.pending_beat = True
-                    elif (
-                        self.theme == "strobe"
-                        and rms > max(0.012, self.avg_rms * 1.65)
-                        and (now - self.last_spike_time) > 0.14
-                    ):
-                        self.last_spike_time = now
-                        self.pending_beat = True
+                    onset_evt = self.onset.process(fft_mag, freqs, rms, now) if fft_mag is not None else None
+                    if onset_evt is not None and onset_evt.band == "kick":
+                        self.tempo.on_kick(now, onset_evt.strength)
+
+                    if self.theme != "strobe":
+                        if self._detect_beat(flux, rms):
+                            self.pending_beat = True
+                    else:
+                        if onset_evt is not None:
+                            self.strobe.trigger(onset_evt.band, onset_evt.strength, now)
+                            self.pending_beat = True
+                        else:
+                            pred = self.tempo.check_predicted_beat(now, lead_sec=0.040)
+                            if pred is not None:
+                                self.strobe.trigger("predicted", pred, now)
+                                self.pending_beat = True
 
                     target_vol = min(1.0, rms / max(0.004, self.avg_rms * 1.8))
                     self.current_volume += 0.5 * (target_vol - self.current_volume)
@@ -504,7 +520,7 @@ class MusicSyncEngine:
                     due = dt >= self.interval
                     beat_due = self.pending_beat and dt >= 0.012
                     if due or beat_due:
-                        self._render_frame(self.pending_beat, dt)
+                        self._render_frame(self.pending_beat, dt, now=now)
                         self.pending_beat = False
                         last_send = now
 
