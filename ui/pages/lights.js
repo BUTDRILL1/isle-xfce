@@ -31,6 +31,7 @@ const STATIC_PRESETS = [
 const MUSIC_THEMES = [
     { id: 'rainbow', label: 'Rainbow' },
     { id: 'club', label: 'Club' },
+    { id: 'strobe', label: 'Strobe' },
     { id: 'fire', label: 'Fire' },
     { id: 'ocean', label: 'Ocean' },
     { id: 'sesh', label: 'Sesh' },

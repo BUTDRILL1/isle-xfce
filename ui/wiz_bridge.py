@@ -31,6 +31,13 @@ MUSIC_THEMES = {
             (0, 220, 255), (0, 255, 100), (255, 200, 0), (255, 255, 255),
         ],
     },
+    "strobe": {
+        "mode": "blackout_strobe",
+        "palette": [
+            (255, 0, 40), (255, 0, 140), (140, 0, 255), (0, 90, 255),
+            (0, 220, 255), (0, 255, 90), (255, 190, 0), (255, 255, 255),
+        ],
+    },
     "fire": {"mode": "flicker", "palette": [(255, 60, 0), (255, 150, 0), (255, 220, 80)]},
     "ocean": {"mode": "wave", "palette": [(0, 80, 180), (0, 200, 200), (220, 255, 255)]},
     "sesh": {
@@ -121,6 +128,12 @@ class MusicSyncEngine:
         self.last_rgb = (255, 160, 80)
         self.last_sent_rgb = None
         self.last_sent_dim = None
+        self.strobe_idx = 0
+        self.strobe_until = 0.0
+        self.strobe_dark = False
+        self.zero_fade = False
+        self.dark_dim = 1
+        self.last_spike_time = 0.0
 
     def start(self):
         if self.running:
@@ -147,6 +160,7 @@ class MusicSyncEngine:
             self.smooth_rgb = None
             self.last_sent_rgb = None
             self.last_sent_dim = None
+            self.strobe_until = 0.0
 
     def set_brightness(self, brightness):
         self.brightness = max(10, min(100, int(brightness)))
@@ -154,17 +168,56 @@ class MusicSyncEngine:
     def set_interval(self, interval):
         self.interval = max(0.015, min(0.5, float(interval)))
 
+    def _probe_bulb_capabilities(self):
+        try:
+            ucfg = udp_rpc(self.bulb_ip, "getUserConfig", timeout=0.35)
+            if ucfg:
+                res = ucfg[0][1]
+                fade_in = int(res.get("fadeIn", 1000))
+                fade_out = int(res.get("fadeOut", 500))
+                self.zero_fade = (fade_in <= 100 and fade_out <= 100)
+        except Exception:
+            pass
+        try:
+            mcfg = udp_rpc(self.bulb_ip, "getModelConfig", timeout=0.35)
+            if mcfg:
+                min_dim = int(mcfg[0][1].get("minDimLevel", 1))
+                self.dark_dim = max(1, min(10, min_dim))
+        except Exception:
+            pass
+
+    def _send_blackout(self, force=False):
+        if self.strobe_dark and not force:
+            return
+        self.strobe_dark = True
+        self.last_sent_rgb = None
+        self.last_sent_dim = None
+        if self.zero_fade:
+            params = {"state": False}
+        else:
+            params = {"r": 1, "g": 0, "b": 1, "dimming": self.dark_dim}
+        payload = json.dumps({"method": "setPilot", "params": params}).encode("utf-8")
+        try:
+            self.sock.sendto(payload, (self.bulb_ip, WIZ_PORT))
+        except Exception:
+            pass
+
     def _send_rgb(self, r, g, b, dimming, force=False):
         rgb = (max(0, min(255, int(r))), max(0, min(255, int(g))), max(0, min(255, int(b))))
         dim = max(10, min(100, int(dimming)))
-        if not force and self.last_sent_rgb is not None and self.last_sent_dim == dim:
+        was_dark = self.strobe_dark
+        if not force and not was_dark and self.last_sent_rgb is not None and self.last_sent_dim == dim:
             if sum(abs(a - b) for a, b in zip(rgb, self.last_sent_rgb)) < 4:
                 return
+        self.strobe_dark = False
         self.last_sent_rgb = rgb
         self.last_sent_dim = dim
+        params = {"r": rgb[0], "g": rgb[1], "b": rgb[2], "dimming": dim}
+        if was_dark and self.zero_fade:
+            params["state"] = True
         payload = json.dumps({
             "method": "setPilot",
-            "params": {"r": rgb[0], "g": rgb[1], "b": rgb[2], "dimming": dim},
+            "params": params,
         }).encode("utf-8")
         try:
             self.sock.sendto(payload, (self.bulb_ip, WIZ_PORT))
@@ -219,6 +272,19 @@ class MusicSyncEngine:
         max_b = 100.0
         dt_scale = min(3.0, max(0.2, dt / 0.05))  # Normalized to 20 FPS reference
 
+        if mode == "blackout_strobe":
+            now = time.perf_counter()
+            if is_beat:
+                self.strobe_idx = (self.strobe_idx + 1) % len(palette)
+                self.strobe_until = now + 0.095
+                rgb = palette[self.strobe_idx]
+                self.last_rgb = rgb
+                self._send_rgb(rgb[0], rgb[1], rgb[2], self.brightness, force=True)
+                return
+            if now < self.strobe_until:
+                return
+            self._send_blackout()
+            return
         if mode == "bass_strobe":
             if is_beat:
                 self.club_idx = (self.club_idx + 1) % len(palette)
@@ -337,6 +403,9 @@ class MusicSyncEngine:
     def _run(self):
         import numpy as np  # Lazy import to save RAM when idle/static
 
+        self._probe_bulb_capabilities()
+        self.strobe_dark = False
+        self.strobe_until = 0.0
         device = self._resolve_device()
         proc = None
         last_device_check = time.perf_counter()
@@ -391,10 +460,13 @@ class MusicSyncEngine:
                         self.mid_smooth *= 0.85
                         self.high_smooth *= 0.85
                         if silent_frames > 18:
-                            if not held_silence:
+                            if not held_silence or (self.theme == "strobe" and not self.strobe_dark):
                                 held_silence = True
-                                min_b = max(10, int(self.brightness * 0.28))
-                                self._send_rgb(self.last_rgb[0], self.last_rgb[1], self.last_rgb[2], min_b, force=True)
+                                if self.theme == "strobe":
+                                    self._send_blackout(force=True)
+                                else:
+                                    min_b = max(10, int(self.brightness * 0.28))
+                                    self._send_rgb(self.last_rgb[0], self.last_rgb[1], self.last_rgb[2], min_b, force=True)
                             continue
                     else:
                         silent_frames = 0
@@ -416,6 +488,13 @@ class MusicSyncEngine:
                     self.high_smooth += 0.45 * (high - self.high_smooth)
 
                     if self._detect_beat(flux, rms):
+                        self.pending_beat = True
+                    elif (
+                        self.theme == "strobe"
+                        and rms > max(0.012, self.avg_rms * 1.65)
+                        and (now - self.last_spike_time) > 0.14
+                    ):
+                        self.last_spike_time = now
                         self.pending_beat = True
 
                     target_vol = min(1.0, rms / max(0.004, self.avg_rms * 1.8))

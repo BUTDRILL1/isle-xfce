@@ -1181,13 +1181,14 @@ export const SettingsPage = GObject.registerClass({
             [
                 { id: 'rainbow', label: 'Rainbow' },
                 { id: 'club', label: 'Club' },
+                { id: 'strobe', label: 'Strobe' },
                 { id: 'fire', label: 'Fire' },
                 { id: 'ocean', label: 'Ocean' },
                 { id: 'sesh', label: 'Sesh' },
             ],
             () => this._store.get().wiz.musicTheme,
             t => this._store.update(s => { s.wiz.musicTheme = t; }, 'wiz'),
-            { perRow: 5 }
+            { perRow: 3 }
         );
         cardWiz.append(themeChips.widget);
 

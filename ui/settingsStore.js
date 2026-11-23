@@ -96,7 +96,7 @@ export const LANGUAGE_OPTIONS = [
 const VALID_TAB_IDS = TAB_CATALOG.map(t => t.id);
 const VALID_TAB_SET = new Set(VALID_TAB_IDS);
 const VALID_POWER_PROFILES = new Set(['power-saver', 'balanced', 'performance', 'lightning']);
-const VALID_MUSIC_THEMES = new Set(['rainbow', 'club', 'fire', 'ocean', 'sesh']);
+const VALID_MUSIC_THEMES = new Set(['rainbow', 'club', 'strobe', 'fire', 'ocean', 'sesh']);
 const VALID_SCREEN_REGIONS = new Set(['full_screen', 'top_center', 'mid_left', 'mid_right']);
 const VALID_PROVIDERS = new Set(AI_PROVIDERS.map(p => p.id));
 const VALID_BUTLER_BACKENDS = new Set(BUTLER_BACKENDS.map(b => b.id));
