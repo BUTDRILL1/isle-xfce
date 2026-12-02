@@ -26,10 +26,10 @@ Media controls, WiZ smart light music sync, hardware battery charge capping, a m
 
 Your XFCE desktop doesn't need boring, center-screen popups or cluttered top panels. **Isle** floats quietly at the top center of your display as an `override_redirect` X11 pill — never stealing window focus until you want it.
 
-- **3-Tier Adaptive Geometry**:
+- **Adaptive Geometry**:
   - **Compact Pill (`240×38`)**: Live clock, vertical battery %, Wi-Fi strength, and your animated assistant avatar.
-  - **Expanded Hub (`600×300`)**: Hover or click to unfold with spring physics into your media, lights, calendar, timer, and system controls.
-  - **Assistant & Talkback (`640×380`)**: Press `Super+I` to speak or type requests, get spoken replies, and interact with a live animated voice overlay.
+  - **Expanded Hub (`600×300`)**: Hover or click to unfold with spring physics into your media, lights, calendar, timer, AI quota, and system controls.
+  - **Live Talkback (`240×240`) & Assistant Chat (`640×380`)**: Press `Super+I` for a compact animated voice orb, or expand to full chat for typed/spoken requests and command cards.
 - **Persistent Settings**: All preferences — power profiles, Do Not Disturb, WiZ light presets, calendar view, alarms, and battery charge limits — automatically save to `~/.config/isle/settings.json` and survive reboots.
 
 ---
@@ -40,8 +40,8 @@ Your XFCE desktop doesn't need boring, center-screen popups or cluttered top pan
 <tr>
 <td width="50%" valign="top">
 <img src="docs/images/xfce/lights.png" alt="WiZ Smart Lights tab" width="100%"><br><br>
-<b>💡 WiZ Smart Lights & Music Sync</b><br>
-Discover and control WiZ smart bulbs on your LAN directly from the notch. Adjust brightness, warm/cool temperature, RGB colors, or enable <b>Music Sync</b> so your room lights pulse in real time with your audio.
+<b>💡 WiZ Smart Lights, Music Sync & Strobe</b><br>
+Discover and control WiZ smart bulbs on your LAN directly from the notch. Adjust brightness, warm/cool temperature, RGB colors, <b>Screen Sync</b>, or real-time <b>Music Sync</b> (System or Mic) — including a multi-band, tempo-locked <b>Strobe</b> blackout mode plus Club, Rainbow, Fire, Ocean, and Sesh themes.
 </td>
 <td width="50%" valign="top">
 <img src="docs/images/xfce/status.png" alt="Status and Devices tab" width="100%"><br><br>
@@ -77,7 +77,8 @@ Volume, brightness, Caps Lock, charging status, low battery, and desktop notific
 
 ### Plus More Built-In Goodies
 - **⚡ Lightning AC Mode**: Plug in AC with the Lightning profile active to unleash rising Cairo-rendered lightning bolts and an animated perimeter glow around the notch.
-- **🎙️ Live Talkback Voice Assistant**: Powered by **NVIDIA NIM** (or **BUTLER**) + local **Whisper / Parakeet STT** + **Piper TTS**, with built-in web search & weather lookup, spoken status narration (`Speak Status Lines`), and instant mid-way interruption by tapping the face, pressing `Super+I`, typing, or optional hands-free **Interrupt by Voice** (best with headphones; PipeWire/Pulse `isle_aec` optional on speakers).
+- **🎙️ Live Talkback Voice Assistant**: Powered by **NVIDIA NIM** (or **BUTLER**) + local **Whisper / Parakeet STT** + **Dual Piper TTS** (Jenny / Alan / Random, `0.85×–1.6×` talkback speed), with **Whistle Wake**, built-in web search & weather lookup, spoken status narration (`Speak Status Lines`), and instant mid-way interruption by tapping the face, pressing `Super+I`, typing, or hands-free **Interrupt by Voice** (speaker-monitor echo-aware; best with headphones or PipeWire `isle_aec`).
+- **📊 AI Quota Tracker**: Live usage bars and reset countdowns for **Claude**, **Codex**, **Grok**, and **Antigravity** right inside the notch.
 - **🎵 MPRIS Media & Synced Lyrics**: Control Spotify, browsers, or any MPRIS player with album art and synced lyrics.
 - **📋 Clipboard Shelf & Drag-and-Drop**: Quick access to recent text, images, and dropped files.
 
@@ -89,12 +90,12 @@ Volume, brightness, Caps Lock, charging status, low battery, and desktop notific
 
 **Arch Linux:**
 ```sh
-sudo pacman -S --needed base-devel git rust gtk4 gjs libx11 python
+sudo pacman -S --needed base-devel git rust gtk4 gjs libx11 python python-numpy pipewire-pulse
 ```
 
 **Ubuntu / Debian:**
 ```sh
-sudo apt install git build-essential pkg-config libgtk-4-dev gjs libx11-dev python3
+sudo apt install git build-essential pkg-config libgtk-4-dev gjs libgjs-dev libx11-dev python3 python3-numpy pulseaudio-utils
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
@@ -139,7 +140,19 @@ sudo ./scripts/install-hp-charge-limit.sh
 | **Click** the notch / alert | Opens the relevant tab or expands immediately |
 | **Middle-click** the notch | Play / Pause current media |
 | **Right-click** the notch | Dismisses active alert or focuses the media player |
-| `Super + I` | Opens or interrupts the **Live Talkback / Voice Assistant** (`640×380`) mid-reply |
+| `Super + I` | Opens or interrupts the **Live Talkback** (`240×240`) / **Assistant** (`640×380`) mid-reply |
+
+---
+
+## ⌨️ CLI & Helper Commands (`isle-*`)
+
+| Command | Purpose |
+|---|---|
+| `isled` | Background D-Bus daemon (`io.github.zickrian.isle.Daemon`) for media, AI, alerts, and telemetry |
+| `isle-ui` | Standalone GTK4/X11 floating notch UI (override frontend path with `ISLE_UI_DIR=/path/to/ui`) |
+| `isle-lightning <on\|off\|saver>` | Scoped helper to switch CPU governor/boost and GPU power profile for Lightning / Super Saver modes |
+| `isle-charge-limit <20-100>` | Sets & persists standard sysfs `charge_control_end_threshold` battery cap (`100` removes limit) |
+| `isle-hp-charge-limit` | Root HP ACPI/WMI (`WMID`) battery charge-cap daemon installed by `install-hp-charge-limit.sh` |
 
 ---
 
@@ -154,9 +167,10 @@ isle-xfce/
 │   ├── isle-shelf/     # GTK4 drag-and-drop & clipboard shelf helper
 │   └── isle-whisper/   # Local speech-to-text helper
 ├── ui/                 # GJS / GTK4 frontend views, Cairo overlays (lightning.js), & CSS
-│   ├── pages/          # Modular tabs (devices, lights, calendar, timer, usage, settings)
-│   └── wiz_bridge.py   # UDP WiZ smart bulb discovery & real-time audio spectrum sync
-└── scripts/            # XFCE setup, voice/TTS installers, & HP EC charge-limit daemon
+│   ├── pages/          # Modular tabs (devices, lights, calendar, timer, quota, usage, settings)
+│   ├── wiz_bridge.py   # UDP WiZ smart bulb discovery, Screen Sync, & audio sync bridge
+│   └── wiz_{onset,tempo,strobe}.py # Multi-band onset, tempo grid, & blackout strobe DSP modules
+└── scripts/            # XFCE setup, voice/TTS installers, BUTLER bridge, & isle-* helpers
 ```
 
 ---

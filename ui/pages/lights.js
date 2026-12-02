@@ -15,7 +15,8 @@ import { Page } from '../page.js';
 import { getSettingsStore } from '../settingsStore.js';
 
 const WIZ_PYTHON = '/usr/bin/python3';
-const WIZ_BRIDGE = '/home/butarch/Desktop/isle-xfce/ui/wiz_bridge.py';
+const PAGES_DIR = GLib.path_get_dirname(Gio.File.new_for_uri(import.meta.url).get_path());
+const WIZ_BRIDGE = GLib.build_filenamev([PAGES_DIR, '..', 'wiz_bridge.py']);
 
 const STATIC_PRESETS = [
     { label: 'Warm', temp: 2700, hex: '#ffb46b' },

@@ -64,7 +64,8 @@ export function init() {
 
     // 2. Inject normalized Isle stylesheet
     const provider = new Gtk.CssProvider();
-    const cssFile = Gio.File.new_for_path('/home/butarch/Desktop/isle-xfce/ui/stylesheet-gtk.css');
+    const uiDir = GLib.path_get_dirname(Gio.File.new_for_uri(import.meta.url).get_path());
+    const cssFile = Gio.File.new_for_path(GLib.build_filenamev([uiDir, 'stylesheet-gtk.css']));
     try {
         provider.load_from_file(cssFile);
         const display = win.get_display();

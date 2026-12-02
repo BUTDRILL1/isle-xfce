@@ -710,13 +710,36 @@ impl FloatingWindow {
     pub fn present(&self) {
         self.0.window.present();
         if let Some(ref gjs) = self.0.gjs {
-            if let Err(err) = gjs.eval_module_file("/home/butarch/Desktop/isle-xfce/ui/main.js") {
-                log::error!("Failed to evaluate Isle GJS frontend: {err}");
+            let main_js = resolve_ui_main();
+            if let Err(err) = gjs.eval_module_file(&main_js) {
+                log::error!("Failed to evaluate Isle GJS frontend ({main_js}): {err}");
             } else {
                 info!("Isle GJS frontend successfully evaluated and mounted");
             }
         }
     }
+}
+
+fn resolve_ui_main() -> String {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(dir) = std::env::var_os("ISLE_UI_DIR") {
+        candidates.push(std::path::PathBuf::from(dir).join("main.js"));
+    }
+    candidates.push(std::path::PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../ui/main.js"
+    )));
+    if let Some(home) = std::env::var_os("HOME") {
+        candidates.push(std::path::PathBuf::from(home).join(".local/share/isle/ui/main.js"));
+    }
+    candidates.push(std::path::PathBuf::from("ui/main.js"));
+
+    for path in &candidates {
+        if path.is_file() {
+            return path.to_string_lossy().into_owned();
+        }
+    }
+    candidates[0].to_string_lossy().into_owned()
 }
 
 fn screen_size(window: &gtk::Window) -> (i32, i32) {
