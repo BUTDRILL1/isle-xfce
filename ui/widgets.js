@@ -14,9 +14,10 @@ import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
 
 import { BotIcon } from './botIcon.js';
-import * as Theme from 'file:///home/butarch/Desktop/isle-upstream/gnome-extension/src/theme.js';
+import * as Theme from '../gnome-extension/src/theme.js';
 
-const ICONS_DIR = '/home/butarch/Desktop/isle-upstream/gnome-extension/icons';
+const UI_DIR = GLib.path_get_dirname(Gio.File.new_for_uri(import.meta.url).get_path());
+const ICONS_DIR = GLib.build_filenamev([UI_DIR, '..', 'gnome-extension', 'icons']);
 
 // ── Icons ─────────────────────────────────────────────────────────────
 
@@ -95,7 +96,7 @@ export function ownIcon(gicon) {
 const iconCache = new Map();
 
 /** Creates a GIcon for a bundled Isle SVG icon or system icon. */
-const LOCAL_ICONS_DIR = '/home/butarch/Desktop/isle-xfce/ui/icons';
+const LOCAL_ICONS_DIR = GLib.build_filenamev([UI_DIR, 'icons']);
 
 export function icon(name) {
     const resolved = ownName(name) ?? name;
