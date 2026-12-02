@@ -18,7 +18,7 @@ const DAEMON: &str = "io.github.zickrian.isle.Daemon";
 const DAEMON_PATH: &str = "/io/github/zickrian/isle/Daemon";
 const SHELF_INTERFACE: &str = "io.github.zickrian.isle.Shelf1";
 /// The island's own shelf icon, so the empty shelf looks the same in both, whatever the icon theme.
-const SHELF_ICON: &[u8] = include_bytes!("../../../gnome-extension/icons/isle-shelf.svg");
+const SHELF_ICON: &[u8] = include_bytes!("../../../ui/icons/isle-shelf.svg");
 /// isled keeps this many files; a full shelf turns drops away.
 const CAPACITY: usize = 6;
 /// Hidden this long, the helper quits, its memory freed; the extension's next Show starts it again.

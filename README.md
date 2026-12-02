@@ -73,6 +73,18 @@ Built-in Pomodoro focus timer with customizable work/break intervals, auto-DND w
 Volume, brightness, Caps Lock, charging status, low battery, and desktop notifications appear inside the notch instead of blocking the middle of your screen. Hover to hold, or click/swipe away.
 </td>
 </tr>
+<tr>
+<td width="50%" valign="top">
+<img src="docs/images/xfce/quota.png" alt="AI Quota Tracker tab" width="100%"><br><br>
+<b>📊 AI Quota Tracker</b><br>
+Monitor live usage limits and reset timers across Claude, Codex, Grok, Antigravity, and NIM directly from the notch.
+</td>
+<td width="50%" valign="top">
+<img src="docs/images/xfce/settings.png" alt="Isle Settings Hub" width="100%"><br><br>
+<b>⚙️ Live Settings Hub</b><br>
+Reorder or hide tabs, pick your bot look, tune WiZ sync, and configure Voice, Talkback Speed, Whistle Wake, Spoken Narration, and Voice Barge-In — all saved instantly.
+</td>
+</tr>
 </table>
 
 ### Plus More Built-In Goodies

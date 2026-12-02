@@ -14,10 +14,10 @@ import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
 
 import { BotIcon } from './botIcon.js';
-import * as Theme from '../gnome-extension/src/theme.js';
+import * as Theme from './theme.js';
 
 const UI_DIR = GLib.path_get_dirname(Gio.File.new_for_uri(import.meta.url).get_path());
-const ICONS_DIR = GLib.build_filenamev([UI_DIR, '..', 'gnome-extension', 'icons']);
+const ICONS_DIR = GLib.build_filenamev([UI_DIR, 'icons']);
 
 // ── Icons ─────────────────────────────────────────────────────────────
 
@@ -96,20 +96,15 @@ export function ownIcon(gicon) {
 const iconCache = new Map();
 
 /** Creates a GIcon for a bundled Isle SVG icon or system icon. */
-const LOCAL_ICONS_DIR = GLib.build_filenamev([UI_DIR, 'icons']);
-
 export function icon(name) {
     const resolved = ownName(name) ?? name;
     if (iconCache.has(resolved)) {
         return iconCache.get(resolved);
     }
     const filename = resolved.endsWith('.svg') ? resolved : `${resolved}.svg`;
-    const localPath = `${LOCAL_ICONS_DIR}/${filename}`;
     const path = `${ICONS_DIR}/${filename}`;
     let gicon;
-    if (GLib.file_test(localPath, GLib.FileTest.EXISTS)) {
-        gicon = new Gio.FileIcon({ file: Gio.File.new_for_path(localPath) });
-    } else if (GLib.file_test(path, GLib.FileTest.EXISTS)) {
+    if (GLib.file_test(path, GLib.FileTest.EXISTS)) {
         gicon = new Gio.FileIcon({ file: Gio.File.new_for_path(path) });
     } else {
         gicon = new Gio.ThemedIcon({ name: resolved });

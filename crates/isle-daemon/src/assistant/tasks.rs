@@ -719,7 +719,7 @@ mod tests {
     #[test]
     fn wraps_commands_as_the_extension_expects() {
         // actionRules.js checks a command starts with exactly these.
-        let rules = include_str!("../../../../gnome-extension/src/actionRules.js");
+        let rules = include_str!("../../../../ui/actionRules.js");
         let js = WRAPPER.replace('\\', "\\\\").replace('\'', "\\'");
         assert!(rules.contains(&format!("RUN_WRAPPER = '{js}';")), "{js}");
         let tail = ROOT_WRAPPER
