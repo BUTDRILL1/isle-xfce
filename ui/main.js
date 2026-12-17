@@ -22,6 +22,7 @@ import { AppsPage } from './pages/apps.js';
 import { CalendarPage } from './pages/calendar.js';
 import { DevicesPage } from './pages/devices.js';
 import { LightsPage } from './pages/lights.js';
+import { SoundFxPage } from './pages/soundfx.js';
 import { MediaPage } from './pages/media.js';
 import { NotificationsPage } from './pages/notifications.js';
 import { ShelfPage } from './pages/shelf.js';
@@ -235,6 +236,7 @@ export function init() {
     const appsPage = new AppsPage(daemon);
     const devicesPage = new DevicesPage(daemon, { notificationCenter });
     const lightsPage = new LightsPage(daemon);
+    const soundfxPage = new SoundFxPage(daemon);
     const quotaPage = new QuotaPage(daemon);
     const usagePage = new UsagePage(daemon);
 
@@ -262,6 +264,7 @@ export function init() {
         appsPage,          // apps
         devicesPage,       // devices
         lightsPage,        // lights
+        soundfxPage,       // soundfx
         quotaPage,         // quota
         usagePage,         // usage
     ];

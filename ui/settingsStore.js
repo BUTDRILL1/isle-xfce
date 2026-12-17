@@ -20,6 +20,7 @@ export const TAB_CATALOG = [
     { id: 'apps', label: 'Apps', icon: 'isle-apps' },
     { id: 'devices', label: 'Status', icon: 'isle-headphones' },
     { id: 'lights', label: 'Lights', icon: 'isle-bulb' },
+    { id: 'soundfx', label: 'Sound FX', icon: 'isle-soundfx' },
     { id: 'quota', label: 'AI Quota', icon: 'isle-quota' },
     { id: 'usage', label: 'Usage', icon: 'isle-gauge' },
 ];
@@ -105,6 +106,7 @@ const VALID_WHISPER = new Set(WHISPER_MODELS);
 const VALID_KEEP_CHAT = new Set(KEEP_CHAT_OPTIONS.map(o => o.id));
 const VALID_LANGUAGES = new Set(LANGUAGE_OPTIONS.map(o => o.id));
 const VALID_BOT_SHAPES = new Set(['circle', 'pebble', 'squircle', 'capsule', 'cloud', 'hexagon', 'drop', 'ghost']);
+const VALID_SOUNDFX_PRESETS = new Set(['bass', 'clarity', 'music', 'movies', 'gaming', 'voice', 'warm', 'loudness']);
 const HEX_RE = /^#[0-9a-f]{6}$/i;
 
 function clampInt(v, min, max, fallback) {
@@ -135,6 +137,12 @@ export function createDefaults() {
             fps: 20,
             brightness: 80,
             manualIp: '',
+        },
+        soundfx: {
+            enabled: false,
+            presets: { music: 7 },
+            eq: [0, 0, 0, 0, 0, 0, 0, 0],
+            outputGain: 0,
         },
         calendarViewMode: 'month',
         alarm: {
@@ -256,6 +264,49 @@ export class SettingsStore {
             d.wiz.fps = clampInt(w.fps, 5, 60, d.wiz.fps);
             d.wiz.brightness = clampInt(w.brightness, 10, 100, d.wiz.brightness);
             d.wiz.manualIp = typeof w.manualIp === 'string' ? w.manualIp.trim().slice(0, 64) : '';
+        }
+
+        if (src.soundfx && typeof src.soundfx === 'object') {
+            const s = src.soundfx;
+            if (s.enabled !== undefined) d.soundfx.enabled = Boolean(s.enabled);
+            if (s.presets && typeof s.presets === 'object' && !Array.isArray(s.presets)) {
+                const presets = {};
+                let count = 0;
+                for (const [k, v] of Object.entries(s.presets)) {
+                    if (VALID_SOUNDFX_PRESETS.has(k) && count < 3) {
+                        const n = Math.round(Number(v));
+                        if (Number.isFinite(n)) {
+                            presets[k] = Math.max(-10, Math.min(10, n));
+                            count++;
+                        }
+                    }
+                }
+                if (count > 0) {
+                    d.soundfx.presets = presets;
+                }
+            }
+            if (Array.isArray(s.eq) && s.eq.length === 8) {
+                const eq = [];
+                let valid = true;
+                for (const val of s.eq) {
+                    const n = Number(val);
+                    if (Number.isFinite(n)) {
+                        eq.push(Number(Math.max(-12, Math.min(12, n)).toFixed(1)));
+                    } else {
+                        valid = false;
+                        break;
+                    }
+                }
+                if (valid) {
+                    d.soundfx.eq = eq;
+                }
+            }
+            if (s.outputGain !== undefined) {
+                const n = Number(s.outputGain);
+                if (Number.isFinite(n)) {
+                    d.soundfx.outputGain = Number(Math.max(-6, Math.min(6, n)).toFixed(1));
+                }
+            }
         }
 
         if (src.alarm && typeof src.alarm === 'object') {
