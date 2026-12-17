@@ -187,6 +187,8 @@ pub struct Context {
     barge_in: bool,
     #[serde(default = "default_true")]
     narrate_steps: bool,
+    #[serde(default)]
+    tts: Option<bool>,
     whisper_model: String,
     language: String,
     /// How long a quiet conversation is kept ("day", "idle-30m", "idle-2h"; see chat.rs).
@@ -1286,6 +1288,7 @@ pub async fn run(iface: InterfaceRef<AssistantService>, data: Sources, mut comma
                 speak::set_voice_mode(&context.voice_mode);
                 speak::set_speech_speed(context.speech_speed);
                 speak::set_narration(context.narrate_steps);
+                speak::set_turn_force_speak(context.tts.unwrap_or(true));
                 speak::begin_turn();
                 keep = Keep::parse(&context.keep_chat);
                 if talk.end_if_over(&mut session, keep) {
@@ -1315,6 +1318,7 @@ pub async fn run(iface: InterfaceRef<AssistantService>, data: Sources, mut comma
                 speak::set_voice_mode(&context.voice_mode);
                 speak::set_speech_speed(context.speech_speed);
                 speak::set_narration(context.narrate_steps);
+                speak::set_turn_force_speak(context.tts.unwrap_or(true));
                 speak::begin_turn();
                 keep = Keep::parse(&context.keep_chat);
                 if talk.end_if_over(&mut session, keep) {
@@ -1343,6 +1347,7 @@ pub async fn run(iface: InterfaceRef<AssistantService>, data: Sources, mut comma
                 speak::set_voice_mode(&context.voice_mode);
                 speak::set_speech_speed(context.speech_speed);
                 speak::set_narration(context.narrate_steps);
+                speak::set_turn_force_speak(context.tts.unwrap_or(false));
                 speak::begin_turn();
                 keep = Keep::parse(&context.keep_chat);
                 if talk.end_if_over(&mut session, keep) {

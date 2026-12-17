@@ -180,6 +180,56 @@ fn encode_wav_16k_mono(samples: &[i16]) -> Vec<u8> {
     wav
 }
 
+/// Runs `handy --transcribe-file` and parses its JSON output, logging stderr on failure.
+async fn run_handy_transcribe(
+    bin: &Path,
+    audio_path: &str,
+    device_index: Option<&str>,
+) -> anyhow::Result<String> {
+    let mut cmd = Command::new(bin);
+    cmd.args([
+        "--transcribe-file",
+        audio_path,
+        "--model",
+        PARAKEET_MODEL,
+        "--json",
+    ]);
+    if let Some(idx) = device_index {
+        cmd.args(["--device-index", idx]);
+    }
+    let output = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .await
+        .context("failed to execute handy")?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    match parse_handy_output(&stdout) {
+        Ok(text) => Ok(text),
+        Err(err) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let tail: String = stderr
+                .lines()
+                .rev()
+                .take(4)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join(" | ");
+            warn!(
+                "handy failed (status {:?}, device {:?}): {}; stderr: {}",
+                output.status.code(),
+                device_index.unwrap_or("auto"),
+                err,
+                tail
+            );
+            Err(err)
+        }
+    }
+}
+
 /// Finds the last line in stdout starting with '{', parses it as JSON, and extracts the text field.
 fn parse_handy_output(stdout: &str) -> anyhow::Result<String> {
     for line in stdout.lines().rev() {
@@ -297,24 +347,14 @@ impl Whisper {
             Backend::Handy { bin, .. } => {
                 let wav_bytes = encode_wav_16k_mono(audio);
                 write_private(&self.audio, &wav_bytes)?;
-                let audio_str = self.audio.to_string_lossy();
-                let output = Command::new(bin)
-                    .args([
-                        "--transcribe-file",
-                        &audio_str,
-                        "--model",
-                        PARAKEET_MODEL,
-                        "--json",
-                    ])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output()
-                    .await;
+                let audio_str = self.audio.to_string_lossy().into_owned();
+                let mut res = run_handy_transcribe(bin, &audio_str, None).await;
+                if res.is_err() {
+                    // Retry once on CPU (device-index 1) in case Vulkan was contended or failed.
+                    res = run_handy_transcribe(bin, &audio_str, Some("1")).await;
+                }
                 tokio::fs::remove_file(&self.audio).await.ok();
-                let output = output.context("failed to execute handy")?;
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                parse_handy_output(&stdout)
+                res
             }
             Backend::Native {
                 helper,

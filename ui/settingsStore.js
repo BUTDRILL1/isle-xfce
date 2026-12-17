@@ -680,6 +680,7 @@ export class SettingsStore {
             keep_chat: a.keepChat,
             narrate_steps: Boolean(a.narrateSteps),
             barge_in: Boolean(opts?.live && a.bargeInVoice),
+            tts: Boolean(opts?.live || a.ttsEnabled),
         };
     }
 

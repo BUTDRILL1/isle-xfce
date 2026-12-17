@@ -18,6 +18,7 @@ const MAX_SPOKEN_CHARS: usize = 700;
 
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 static NARRATE_ON: AtomicBool = AtomicBool::new(true);
+static TURN_FORCE_SPEAK: AtomicBool = AtomicBool::new(false);
 
 pub fn epoch() -> u64 {
     EPOCH.load(Ordering::SeqCst)
@@ -25,6 +26,10 @@ pub fn epoch() -> u64 {
 
 pub fn set_narration(enabled: bool) {
     NARRATE_ON.store(enabled, Ordering::SeqCst);
+}
+
+pub fn set_turn_force_speak(force: bool) {
+    TURN_FORCE_SPEAK.store(force, Ordering::SeqCst);
 }
 
 struct PiperProcess {
@@ -143,8 +148,11 @@ fn pick_model(mode: &str, jenny_path: &Path, alan_exists: bool, jenny_exists: bo
     }
 }
 
-/// Checks if speech output is currently muted by user flag file.
+/// Checks if speech output is currently muted by user flag file (unless forced for live talkback).
 pub fn muted() -> bool {
+    if TURN_FORCE_SPEAK.load(Ordering::SeqCst) {
+        return false;
+    }
     let flag = dirs::runtime_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("isle-speech-muted");
